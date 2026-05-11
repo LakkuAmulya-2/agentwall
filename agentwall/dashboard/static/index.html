@@ -140,6 +140,26 @@
       <div class="stat-card"><div class="label">Budget Exceeded</div>
         <div class="value red" id="statBudget">0</div></div>
 
+      <div class="sidebar-section" style="margin-top:8px">AI Safety</div>
+      <div class="stat-card"><div class="label">Secrets Exposed</div>
+        <div class="value red" id="statSecrets">0</div></div>
+      <div class="stat-card"><div class="label">Hallucinations</div>
+        <div class="value yellow" id="statHallucinations">0</div></div>
+      <div class="stat-card"><div class="label">Constitutional</div>
+        <div class="value yellow" id="statConstitutional">0</div></div>
+      <div class="stat-card"><div class="label">Behavior Drift</div>
+        <div class="value yellow" id="statDrift">0</div></div>
+      <div class="stat-card"><div class="label">HITL Requests</div>
+        <div class="value blue" id="statHITL">0</div></div>
+
+      <div class="sidebar-section" style="margin-top:8px">Trust</div>
+      <div class="stat-card"><div class="label">Access Denied</div>
+        <div class="value red" id="statAccessDenied">0</div></div>
+      <div class="stat-card"><div class="label">Deadlocks</div>
+        <div class="value red" id="statDeadlocks">0</div></div>
+      <div class="stat-card"><div class="label">Context Truncated</div>
+        <div class="value yellow" id="statContextTruncated">0</div></div>
+
       <div class="sidebar-section" style="margin-top:12px">Active Agents</div>
       <div id="agentList" style="padding: 8px 16px; color: var(--muted); font-size:12px;">
         No active agents
@@ -153,6 +173,8 @@
         <button class="filter-btn active" data-filter="all" onclick="setFilter('all',this)">All</button>
         <button class="filter-btn" data-filter="critical" onclick="setFilter('critical',this)">Critical</button>
         <button class="filter-btn" data-filter="security" onclick="setFilter('security',this)">Security</button>
+        <button class="filter-btn" data-filter="safety" onclick="setFilter('safety',this)">AI Safety</button>
+        <button class="filter-btn" data-filter="trust" onclick="setFilter('trust',this)">Trust</button>
         <button class="filter-btn" data-filter="reliability" onclick="setFilter('reliability',this)">Reliability</button>
         <button class="filter-btn" data-filter="governance" onclick="setFilter('governance',this)">Governance</button>
         <button class="filter-btn" data-filter="agent" onclick="setFilter('agent',this)">Lifecycle</button>
@@ -191,7 +213,9 @@ const state = {
   selected: null,
   stats: {
     total: 0, runs: 0, threats: 0, pii: 0,
-    toolBlocks: 0, policy: 0, loops: 0, budget: 0
+    toolBlocks: 0, policy: 0, loops: 0, budget: 0,
+    secrets: 0, hallucinations: 0, constitutional: 0, drift: 0, hitl: 0,
+    accessDenied: 0, deadlocks: 0, contextTruncated: 0
   },
   agents: new Set()
 };
@@ -231,15 +255,21 @@ function handleEvent(evt) {
   updateAgentList();
   renderEvents();
 
-  // Flash threat toast for critical security events
-  if (evt.severity === 'critical' && (evt.event_type.startsWith('security') || evt.event_type === 'reliability.loop')) {
-    showThreatBanner(`${evt.event_type}: ${evt.payload?.threat || evt.payload?.reason || 'blocked'}`);
+  // Flash threat toast for critical events
+  const isCritical = evt.severity === 'critical';
+  const isHighRiskType = evt.event_type.startsWith('security') ||
+    evt.event_type === 'reliability.loop' ||
+    ['secret_exposed', 'constitutional_violation', 'agent_deadlock', 'data_boundary_violation'].includes(evt.payload?.threat || '');
+  if (isCritical && isHighRiskType) {
+    showThreatBanner(`⚠ ${evt.payload?.threat || evt.event_type}: ${evt.payload?.reason || evt.payload?.detail || 'blocked'}`);
   }
 }
 
 function updateStats(evt) {
   state.stats.total++;
   const et = evt.event_type;
+  const threat = evt.payload?.threat || '';
+
   if (et === 'agent.start') state.stats.runs++;
   if (et === 'security.threat') state.stats.threats++;
   if (et === 'security.pii') state.stats.pii++;
@@ -247,6 +277,18 @@ function updateStats(evt) {
   if (et === 'governance.policy_violation') state.stats.policy++;
   if (et === 'reliability.loop') state.stats.loops++;
   if (et === 'reliability.budget_exceeded') state.stats.budget++;
+
+  // AI Safety stats
+  if (threat === 'secret_exposed') state.stats.secrets++;
+  if (threat === 'hallucination_risk') state.stats.hallucinations++;
+  if (threat === 'constitutional_violation') state.stats.constitutional++;
+  if (threat === 'behavior_drift') state.stats.drift++;
+  if (et === 'security.hitl_request') state.stats.hitl++;
+
+  // Trust stats
+  if (et === 'security.access_denied') state.stats.accessDenied++;
+  if (threat === 'agent_deadlock') state.stats.deadlocks++;
+  if (threat === 'context_truncated') state.stats.contextTruncated++;
 
   document.getElementById('statTotal').textContent = state.stats.total;
   document.getElementById('statRuns').textContent = state.stats.runs;
@@ -256,6 +298,14 @@ function updateStats(evt) {
   document.getElementById('statPolicy').textContent = state.stats.policy;
   document.getElementById('statLoops').textContent = state.stats.loops;
   document.getElementById('statBudget').textContent = state.stats.budget;
+  document.getElementById('statSecrets').textContent = state.stats.secrets;
+  document.getElementById('statHallucinations').textContent = state.stats.hallucinations;
+  document.getElementById('statConstitutional').textContent = state.stats.constitutional;
+  document.getElementById('statDrift').textContent = state.stats.drift;
+  document.getElementById('statHITL').textContent = state.stats.hitl;
+  document.getElementById('statAccessDenied').textContent = state.stats.accessDenied;
+  document.getElementById('statDeadlocks').textContent = state.stats.deadlocks;
+  document.getElementById('statContextTruncated').textContent = state.stats.contextTruncated;
 }
 
 function updateAgentList() {
@@ -271,10 +321,26 @@ function updateAgentList() {
   ).join('');
 }
 
+const SAFETY_THREATS = new Set([
+  'secret_exposed', 'hallucination_risk', 'constitutional_violation',
+  'behavior_drift', 'content_violation', 'output_violation'
+]);
+const TRUST_THREATS = new Set([
+  'agent_deadlock', 'data_boundary_violation', 'context_overflow', 'wait_timeout'
+]);
+
 function filteredEvents() {
   if (state.filter === 'all') return state.events;
   if (state.filter === 'critical') return state.events.filter(e => e.severity === 'critical');
   if (state.filter === 'security') return state.events.filter(e => e.event_type.startsWith('security'));
+  if (state.filter === 'safety') return state.events.filter(e => {
+    const threat = e.payload?.threat || '';
+    return SAFETY_THREATS.has(threat) || e.event_type.includes('hitl');
+  });
+  if (state.filter === 'trust') return state.events.filter(e => {
+    const threat = e.payload?.threat || '';
+    return TRUST_THREATS.has(threat) || e.event_type.includes('access_denied');
+  });
   if (state.filter === 'reliability') return state.events.filter(e => e.event_type.startsWith('reliability'));
   if (state.filter === 'governance') return state.events.filter(e => e.event_type.startsWith('governance'));
   if (state.filter === 'agent') return state.events.filter(e => e.event_type.startsWith('agent') || e.event_type.startsWith('step'));

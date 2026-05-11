@@ -107,3 +107,106 @@ class TestBudgetGuard:
         with pytest.raises(InterceptorError) as exc_info:
             await guard.before_llm([], ctx)
         assert "budget" in str(exc_info.value).lower() or "cost" in str(exc_info.value).lower()
+
+
+# ─── Context Guard ───────────────────────────────────────────────────────────
+
+class TestContextGuard:
+    def test_count_chars_in_messages(self):
+        from agentwall.reliability.context_guard import _count_chars
+        msgs = [
+            {"role": "system", "content": "You are helpful."},
+            {"role": "user", "content": "Tell me about AI."},
+        ]
+        total = _count_chars(msgs)
+        assert total == len("You are helpful.") + len("Tell me about AI.")
+
+    def test_smart_truncate_preserves_system_messages(self):
+        from agentwall.reliability.context_guard import smart_truncate
+        msgs = [
+            {"role": "system", "content": "You are a helpful AI assistant."},
+            {"role": "user", "content": "A" * 500},
+            {"role": "assistant", "content": "B" * 500},
+        ]
+        result = smart_truncate(msgs, max_chars=100)
+        roles = [m["role"] for m in result]
+        assert "system" in roles
+
+    def test_small_context_not_truncated(self):
+        from agentwall.reliability.context_guard import smart_truncate
+        msgs = [{"role": "user", "content": "Short message."}]
+        result = smart_truncate(msgs, max_chars=10_000)
+        assert result == msgs
+
+    @pytest.mark.asyncio
+    async def test_interceptor_allows_small_context(self):
+        from agentwall.reliability.context_guard import ContextGuardInterceptor
+        guard = ContextGuardInterceptor(model="default", auto_truncate=True)
+        ctx = RunContext(agent_id="test-agent")
+        msgs = [{"role": "user", "content": "Hello"}]
+        result = await guard.before_llm(msgs, ctx)
+        assert result == msgs
+
+    @pytest.mark.asyncio
+    async def test_large_tool_output_emits_event(self):
+        from agentwall.reliability.context_guard import ContextGuardInterceptor
+        guard = ContextGuardInterceptor(model="default")
+        ctx = RunContext(agent_id="test-agent")
+        # 200KB of content — above 100K threshold
+        large_result = "X" * 200_000
+        result = await guard.after_tool("web_search", large_result, ctx)
+        # Should return result unchanged (just emits event)
+        assert result == large_result
+
+
+# ─── Deadlock Detector ───────────────────────────────────────────────────────
+
+class TestDeadlockDetector:
+    def test_no_deadlock_in_simple_chain(self):
+        from agentwall.reliability.deadlock_detector import DeadlockDetector
+        detector = DeadlockDetector()
+        detector.register_wait("agent-A", waiting_for="tool-X", timeout_seconds=30)
+        cycles = detector._find_cycles()
+        assert cycles == []
+
+    def test_detects_simple_cycle(self):
+        from agentwall.reliability.deadlock_detector import DeadlockDetector
+        detector = DeadlockDetector()
+        detector.register_wait("agent-A", waiting_for="agent-B", timeout_seconds=30)
+        detector.register_wait("agent-B", waiting_for="agent-A", timeout_seconds=30)
+        cycles = detector._find_cycles()
+        assert len(cycles) > 0
+        # Cycle should contain both agents
+        cycle_set = set(cycles[0])
+        assert "agent-A" in cycle_set
+        assert "agent-B" in cycle_set
+
+    def test_detects_three_way_cycle(self):
+        from agentwall.reliability.deadlock_detector import DeadlockDetector
+        detector = DeadlockDetector()
+        detector.register_wait("A", waiting_for="B", timeout_seconds=30)
+        detector.register_wait("B", waiting_for="C", timeout_seconds=30)
+        detector.register_wait("C", waiting_for="A", timeout_seconds=30)
+        cycles = detector._find_cycles()
+        assert len(cycles) > 0
+
+    def test_clear_wait_removes_entry(self):
+        from agentwall.reliability.deadlock_detector import DeadlockDetector
+        detector = DeadlockDetector()
+        detector.register_wait("agent-A", waiting_for="agent-B", timeout_seconds=30)
+        detector.register_wait("agent-B", waiting_for="agent-A", timeout_seconds=30)
+        detector.clear_wait("agent-B")
+        cycles = detector._find_cycles()
+        assert cycles == []
+
+    @pytest.mark.asyncio
+    async def test_timeout_detected(self):
+        from agentwall.reliability.deadlock_detector import DeadlockDetector
+        detector = DeadlockDetector()
+        detector.register_wait("slow-agent", waiting_for="tool-X", timeout_seconds=0.001)
+        import asyncio
+        await asyncio.sleep(0.01)
+        issues = await detector.check()
+        timeout_issues = [i for i in issues if i["type"] == "timeout"]
+        assert len(timeout_issues) > 0
+        assert timeout_issues[0]["waiter"] == "slow-agent"

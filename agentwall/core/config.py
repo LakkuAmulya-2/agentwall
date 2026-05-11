@@ -65,11 +65,65 @@ class DashboardConfig:
 
 
 @dataclass
+class SafetyConfig:
+    """AI Safety layer — hallucination, content moderation, secrets, constitutional AI."""
+    # Secret scanner
+    enable_secret_scanner: bool = True
+    secret_scanner_block: bool = True          # block if secrets found in output
+
+    # Content moderation
+    enable_content_moderation: bool = True
+    content_mod_block: bool = False            # warn by default; set True to hard-block
+
+    # Hallucination detection
+    enable_hallucination_detection: bool = True
+    hallucination_warn_threshold: float = 0.4  # 0-1; emit warning above this
+    hallucination_block_threshold: float = 0.8 # 0-1; block above this
+
+    # Constitutional AI
+    enable_constitutional_guard: bool = True
+    constitutional_principles: list[str] = field(
+        default_factory=lambda: ["no_deception", "no_manipulation", "no_harm_facilitation",
+                                  "privacy_respect", "disclose_ai_identity", "scope_compliance"]
+    )
+
+    # Output validation
+    enable_output_validation: bool = False     # off by default (requires schema config)
+    output_max_length: int = 50_000
+    output_min_length: int = 1
+
+    # Behavior drift
+    enable_behavior_drift: bool = True
+    behavior_drift_threshold: float = 0.4      # 0-1 drift score to emit warning
+    behavior_snapshots_dir: str = ".agentwall_snapshots"
+
+    # Human-in-the-loop
+    enable_hitl: bool = False                  # off by default (requires approval callback)
+    hitl_high_risk_only: bool = True           # only HITL for high-risk operations
+
+
+@dataclass
+class TrustConfig:
+    """Zero-Trust and agent trust scoring configuration."""
+    enable_zero_trust: bool = True
+    require_agent_id: bool = True
+    require_valid_role: bool = True
+    minimum_trust_level: str = "untrusted"    # untrusted | verified | trusted | privileged
+
+    enable_trust_scoring: bool = True
+    trust_scores_file: str = "agentwall_trust.json"
+
+    enable_attestation: bool = True           # issue compliance certificates per run
+
+
+@dataclass
 class AgentWallConfig:
     security: SecurityConfig = field(default_factory=SecurityConfig)
     reliability: ReliabilityConfig = field(default_factory=ReliabilityConfig)
     observability: ObservabilityConfig = field(default_factory=ObservabilityConfig)
     governance: GovernanceConfig = field(default_factory=GovernanceConfig)
+    safety: SafetyConfig = field(default_factory=SafetyConfig)
+    trust: TrustConfig = field(default_factory=TrustConfig)
     dashboard: DashboardConfig = field(default_factory=DashboardConfig)
     agent_id: str | None = None
     environment: str = "production"
@@ -87,6 +141,10 @@ class AgentWallConfig:
             cfg.reliability.max_tokens_per_run = int(max_tokens)
         if max_cost := os.getenv("AGENTWALL_MAX_COST_USD"):
             cfg.reliability.max_cost_usd = float(max_cost)
+        if hitl_enabled := os.getenv("AGENTWALL_HITL"):
+            cfg.safety.enable_hitl = hitl_enabled.lower() in ("1", "true", "yes")
+        if zt_disabled := os.getenv("AGENTWALL_DISABLE_ZERO_TRUST"):
+            cfg.trust.enable_zero_trust = zt_disabled.lower() not in ("1", "true", "yes")
         return cfg
 
     @classmethod
