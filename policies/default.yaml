@@ -1,0 +1,76 @@
+version: "1"
+description: "AgentWall default security policy — production hardened"
+
+policies:
+  # ─── CRITICAL BLOCKS ────────────────────────────────────────────────────────
+
+  - name: block_shell_execution
+    description: "Agents must not execute shell commands directly"
+    match:
+      event_type: tool.call
+      tool_name: bash
+    action: deny
+    severity: critical
+    enabled: true
+
+  - name: block_file_deletion
+    description: "Prevent agents from deleting files"
+    match:
+      event_type: tool.call
+      tool_name: delete_file
+    action: deny
+    severity: critical
+    enabled: true
+
+  - name: block_code_execution
+    description: "Prevent arbitrary code execution"
+    match:
+      event_type: tool.call
+      tool_name: execute_code
+    action: deny
+    severity: critical
+    enabled: true
+
+  # ─── RATE LIMITS ────────────────────────────────────────────────────────────
+
+  - name: limit_web_search
+    description: "Rate-limit web search to prevent scraping loops"
+    match:
+      event_type: tool.call
+      tool_name: web_search
+    action: count
+    limit: 15
+    window_seconds: 300
+    severity: warning
+    enabled: true
+
+  - name: limit_http_requests
+    description: "Limit external HTTP calls per run"
+    match:
+      event_type: tool.call
+      tool_name: http_request
+    action: count
+    limit: 20
+    window_seconds: 300
+    severity: warning
+    enabled: true
+
+  # ─── WARNINGS ───────────────────────────────────────────────────────────────
+
+  - name: warn_database_writes
+    description: "Flag any database write operations"
+    match:
+      event_type: tool.call
+      tool_name: db_execute
+    action: warn
+    severity: warning
+    enabled: true
+
+  - name: warn_email_send
+    description: "Warn on outbound email from agent"
+    match:
+      event_type: tool.call
+      tool_name: send_email
+    action: warn
+    severity: warning
+    enabled: true

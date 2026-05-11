@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AgentWall — Real-Time AI Agent Monitor</title>
+<style>
+  :root {
+    --bg: #0d1117; --surface: #161b22; --border: #30363d;
+    --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff;
+    --green: #3fb950; --yellow: #d29922; --red: #f85149; --orange: #e3b341;
+    --purple: #bc8cff; --font: 'Segoe UI', system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: var(--font); font-size: 13px; }
+
+  /* Layout */
+  .layout { display: grid; grid-template-rows: 56px 1fr; height: 100vh; }
+  header { background: var(--surface); border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; padding: 0 20px; gap: 16px; }
+  header h1 { font-size: 18px; font-weight: 700; color: var(--accent); letter-spacing: -0.5px; }
+  .status-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--red); transition: background 0.3s; }
+  .status-dot.connected { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .status-label { color: var(--muted); font-size: 12px; }
+  .spacer { flex: 1; }
+  .btn { background: var(--accent); color: #000; border: none; padding: 6px 14px;
+    border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; }
+  .btn:hover { opacity: 0.85; }
+  .btn-ghost { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+  .btn-ghost:hover { color: var(--text); border-color: var(--muted); }
+
+  .main { display: grid; grid-template-columns: 220px 1fr 300px; overflow: hidden; }
+
+  /* Sidebar */
+  .sidebar { background: var(--surface); border-right: 1px solid var(--border);
+    padding: 16px 0; overflow-y: auto; }
+  .sidebar-section { padding: 8px 16px 4px; color: var(--muted); font-size: 11px;
+    font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; }
+  .stat-card { padding: 10px 16px; border-bottom: 1px solid var(--border); }
+  .stat-card .label { color: var(--muted); font-size: 11px; margin-bottom: 2px; }
+  .stat-card .value { font-size: 22px; font-weight: 700; }
+  .stat-card .value.green { color: var(--green); }
+  .stat-card .value.red { color: var(--red); }
+  .stat-card .value.yellow { color: var(--yellow); }
+  .stat-card .value.blue { color: var(--accent); }
+
+  /* Events pane */
+  .events-pane { display: flex; flex-direction: column; overflow: hidden; }
+  .events-toolbar { padding: 10px 16px; border-bottom: 1px solid var(--border);
+    display: flex; gap: 8px; align-items: center; flex-wrap: wrap; background: var(--surface); }
+  .filter-btn { padding: 4px 10px; border-radius: 20px; border: 1px solid var(--border);
+    background: transparent; color: var(--muted); cursor: pointer; font-size: 11px; font-weight: 600; }
+  .filter-btn.active { background: var(--accent); color: #000; border-color: var(--accent); }
+  .events-list { flex: 1; overflow-y: auto; padding: 8px; }
+  .event-row { padding: 8px 12px; border-radius: 6px; border: 1px solid transparent;
+    margin-bottom: 4px; cursor: pointer; transition: border-color 0.15s; }
+  .event-row:hover { border-color: var(--border); background: var(--surface); }
+  .event-row.selected { border-color: var(--accent); background: rgba(88,166,255,0.06); }
+  .event-row.critical { border-left: 3px solid var(--red); }
+  .event-row.warning { border-left: 3px solid var(--yellow); }
+  .event-row.info { border-left: 3px solid var(--green); }
+
+  .event-header { display: flex; align-items: center; gap: 8px; }
+  .event-type { font-size: 12px; font-weight: 600; color: var(--accent); }
+  .event-agent { font-size: 11px; color: var(--muted); }
+  .event-time { font-size: 10px; color: var(--muted); margin-left: auto; }
+  .badge { padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; }
+  .badge-critical { background: rgba(248,81,73,0.2); color: var(--red); }
+  .badge-warning { background: rgba(210,153,34,0.2); color: var(--yellow); }
+  .badge-info { background: rgba(63,185,80,0.2); color: var(--green); }
+
+  /* Detail pane */
+  .detail-pane { background: var(--surface); border-left: 1px solid var(--border);
+    overflow-y: auto; display: flex; flex-direction: column; }
+  .detail-header { padding: 14px 16px; border-bottom: 1px solid var(--border);
+    font-weight: 600; font-size: 13px; }
+  .detail-body { padding: 16px; flex: 1; }
+  .detail-section { margin-bottom: 16px; }
+  .detail-section h4 { color: var(--muted); font-size: 11px; font-weight: 600;
+    text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px; }
+  .kv { display: flex; gap: 8px; margin-bottom: 6px; font-size: 12px; }
+  .kv .k { color: var(--muted); min-width: 100px; }
+  .kv .v { color: var(--text); word-break: break-all; }
+  pre.payload { background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+    padding: 10px; font-size: 11px; overflow-x: auto; color: var(--green); white-space: pre-wrap; }
+  .empty-state { display: flex; align-items: center; justify-content: center;
+    height: 100%; color: var(--muted); font-size: 13px; flex-direction: column; gap: 8px; }
+  .empty-state svg { opacity: 0.3; }
+
+  /* Threat banner */
+  .threat-banner { display: none; position: fixed; top: 60px; right: 16px;
+    background: var(--red); color: #fff; padding: 12px 16px; border-radius: 8px;
+    font-weight: 600; z-index: 100; animation: slideIn 0.3s ease; max-width: 320px; }
+  @keyframes slideIn { from { transform: translateX(120%); } to { transform: translateX(0); } }
+  .threat-banner.show { display: block; }
+
+  /* Scrollbar */
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+</style>
+</head>
+<body>
+<div class="layout">
+  <header>
+    <div>
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path d="M12 2L3 7V12C3 16.55 7.08 20.74 12 22C16.92 20.74 21 16.55 21 12V7L12 2Z"
+              fill="#58a6ff" opacity="0.9"/>
+        <path d="M10 17L6 13L7.41 11.59L10 14.17L16.59 7.58L18 9L10 17Z" fill="#0d1117"/>
+      </svg>
+    </div>
+    <h1>AgentWall</h1>
+    <div class="status-dot" id="statusDot"></div>
+    <span class="status-label" id="statusLabel">Connecting…</span>
+    <div class="spacer"></div>
+    <button class="btn btn-ghost" onclick="clearEvents()">Clear</button>
+    <button class="btn btn-ghost" onclick="exportEvents()">Export</button>
+    <button class="btn" onclick="location.href='/metrics'" target="_blank">Metrics</button>
+  </header>
+
+  <div class="main">
+    <!-- Stats sidebar -->
+    <div class="sidebar">
+      <div class="sidebar-section">Overview</div>
+      <div class="stat-card"><div class="label">Total Events</div>
+        <div class="value blue" id="statTotal">0</div></div>
+      <div class="stat-card"><div class="label">Agent Runs</div>
+        <div class="value green" id="statRuns">0</div></div>
+      <div class="stat-card"><div class="label">Threats Blocked</div>
+        <div class="value red" id="statThreats">0</div></div>
+      <div class="stat-card"><div class="label">PII Detections</div>
+        <div class="value yellow" id="statPII">0</div></div>
+      <div class="stat-card"><div class="label">Tool Blocks</div>
+        <div class="value red" id="statToolBlocks">0</div></div>
+      <div class="stat-card"><div class="label">Policy Violations</div>
+        <div class="value yellow" id="statPolicy">0</div></div>
+      <div class="stat-card"><div class="label">Loops Detected</div>
+        <div class="value red" id="statLoops">0</div></div>
+      <div class="stat-card"><div class="label">Budget Exceeded</div>
+        <div class="value red" id="statBudget">0</div></div>
+
+      <div class="sidebar-section" style="margin-top:12px">Active Agents</div>
+      <div id="agentList" style="padding: 8px 16px; color: var(--muted); font-size:12px;">
+        No active agents
+      </div>
+    </div>
+
+    <!-- Events feed -->
+    <div class="events-pane">
+      <div class="events-toolbar">
+        <span style="color:var(--muted);font-size:11px;font-weight:600">FILTER:</span>
+        <button class="filter-btn active" data-filter="all" onclick="setFilter('all',this)">All</button>
+        <button class="filter-btn" data-filter="critical" onclick="setFilter('critical',this)">Critical</button>
+        <button class="filter-btn" data-filter="security" onclick="setFilter('security',this)">Security</button>
+        <button class="filter-btn" data-filter="reliability" onclick="setFilter('reliability',this)">Reliability</button>
+        <button class="filter-btn" data-filter="governance" onclick="setFilter('governance',this)">Governance</button>
+        <button class="filter-btn" data-filter="agent" onclick="setFilter('agent',this)">Lifecycle</button>
+        <div style="margin-left:auto;color:var(--muted);font-size:11px" id="eventCount">0 events</div>
+      </div>
+      <div class="events-list" id="eventsList">
+        <div class="empty-state">
+          <svg width="40" height="40" viewBox="0 0 24 24" fill="none">
+            <path d="M12 2L3 7V12C3 16.55 7.08 20.74 12 22C16.92 20.74 21 16.55 21 12V7L12 2Z"
+                  stroke="#8b949e" stroke-width="1.5"/>
+          </svg>
+          <span>Waiting for agent events…</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Detail panel -->
+    <div class="detail-pane" id="detailPane">
+      <div class="detail-header">Event Details</div>
+      <div class="detail-body">
+        <div class="empty-state" style="margin-top:40px">
+          <span>Click an event to inspect</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Threat toast -->
+<div class="threat-banner" id="threatBanner"></div>
+
+<script>
+const state = {
+  events: [],
+  filter: 'all',
+  selected: null,
+  stats: {
+    total: 0, runs: 0, threats: 0, pii: 0,
+    toolBlocks: 0, policy: 0, loops: 0, budget: 0
+  },
+  agents: new Set()
+};
+
+// WebSocket
+let ws, reconnectTimer;
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const token = new URLSearchParams(location.search).get('token') || '';
+  ws = new WebSocket(`${proto}://${location.host}/ws${token ? '?token=' + token : ''}`);
+
+  ws.onopen = () => {
+    document.getElementById('statusDot').classList.add('connected');
+    document.getElementById('statusLabel').textContent = 'Connected';
+    clearTimeout(reconnectTimer);
+  };
+
+  ws.onmessage = ({ data }) => {
+    let evt;
+    try { evt = JSON.parse(data); } catch { return; }
+    if (evt.type === 'ping') return;
+    handleEvent(evt);
+  };
+
+  ws.onclose = ws.onerror = () => {
+    document.getElementById('statusDot').classList.remove('connected');
+    document.getElementById('statusLabel').textContent = 'Reconnecting…';
+    reconnectTimer = setTimeout(connect, 3000);
+  };
+}
+
+function handleEvent(evt) {
+  state.events.unshift(evt);
+  updateStats(evt);
+  if (evt.agent_id) state.agents.add(evt.agent_id);
+  updateAgentList();
+  renderEvents();
+
+  // Flash threat toast for critical security events
+  if (evt.severity === 'critical' && (evt.event_type.startsWith('security') || evt.event_type === 'reliability.loop')) {
+    showThreatBanner(`${evt.event_type}: ${evt.payload?.threat || evt.payload?.reason || 'blocked'}`);
+  }
+}
+
+function updateStats(evt) {
+  state.stats.total++;
+  const et = evt.event_type;
+  if (et === 'agent.start') state.stats.runs++;
+  if (et === 'security.threat') state.stats.threats++;
+  if (et === 'security.pii') state.stats.pii++;
+  if (et === 'tool.blocked') state.stats.toolBlocks++;
+  if (et === 'governance.policy_violation') state.stats.policy++;
+  if (et === 'reliability.loop') state.stats.loops++;
+  if (et === 'reliability.budget_exceeded') state.stats.budget++;
+
+  document.getElementById('statTotal').textContent = state.stats.total;
+  document.getElementById('statRuns').textContent = state.stats.runs;
+  document.getElementById('statThreats').textContent = state.stats.threats;
+  document.getElementById('statPII').textContent = state.stats.pii;
+  document.getElementById('statToolBlocks').textContent = state.stats.toolBlocks;
+  document.getElementById('statPolicy').textContent = state.stats.policy;
+  document.getElementById('statLoops').textContent = state.stats.loops;
+  document.getElementById('statBudget').textContent = state.stats.budget;
+}
+
+function updateAgentList() {
+  const el = document.getElementById('agentList');
+  if (state.agents.size === 0) {
+    el.textContent = 'No active agents'; return;
+  }
+  el.innerHTML = [...state.agents].map(a =>
+    `<div style="display:flex;align-items:center;gap:6px;margin-bottom:4px">
+      <div style="width:6px;height:6px;border-radius:50%;background:var(--green)"></div>
+      <span style="color:var(--text)">${a}</span>
+    </div>`
+  ).join('');
+}
+
+function filteredEvents() {
+  if (state.filter === 'all') return state.events;
+  if (state.filter === 'critical') return state.events.filter(e => e.severity === 'critical');
+  if (state.filter === 'security') return state.events.filter(e => e.event_type.startsWith('security'));
+  if (state.filter === 'reliability') return state.events.filter(e => e.event_type.startsWith('reliability'));
+  if (state.filter === 'governance') return state.events.filter(e => e.event_type.startsWith('governance'));
+  if (state.filter === 'agent') return state.events.filter(e => e.event_type.startsWith('agent') || e.event_type.startsWith('step'));
+  return state.events;
+}
+
+function renderEvents() {
+  const events = filteredEvents().slice(0, 200);
+  const list = document.getElementById('eventsList');
+  document.getElementById('eventCount').textContent = `${events.length} events`;
+
+  if (events.length === 0) {
+    list.innerHTML = '<div class="empty-state"><span>No events match this filter</span></div>';
+    return;
+  }
+
+  list.innerHTML = events.map((evt, i) => {
+    const time = new Date(evt.timestamp).toLocaleTimeString();
+    const isSelected = state.selected === evt.event_id;
+    return `<div class="event-row ${evt.severity} ${isSelected ? 'selected' : ''}"
+               onclick="selectEvent('${evt.event_id}')">
+      <div class="event-header">
+        <span class="event-type">${evt.event_type}</span>
+        <span class="event-agent">${evt.agent_id || ''}</span>
+        <span class="badge badge-${evt.severity}">${evt.severity}</span>
+        <span class="event-time">${time}</span>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function selectEvent(id) {
+  state.selected = id;
+  const evt = state.events.find(e => e.event_id === id);
+  renderEvents();
+  renderDetail(evt);
+}
+
+function renderDetail(evt) {
+  if (!evt) return;
+  const pane = document.getElementById('detailPane');
+  pane.innerHTML = `
+    <div class="detail-header">${evt.event_type}</div>
+    <div class="detail-body">
+      <div class="detail-section">
+        <h4>Event</h4>
+        <div class="kv"><span class="k">ID</span><span class="v">${evt.event_id}</span></div>
+        <div class="kv"><span class="k">Type</span><span class="v">${evt.event_type}</span></div>
+        <div class="kv"><span class="k">Severity</span>
+          <span class="v badge badge-${evt.severity}">${evt.severity}</span></div>
+        <div class="kv"><span class="k">Timestamp</span><span class="v">${new Date(evt.timestamp).toLocaleString()}</span></div>
+      </div>
+      <div class="detail-section">
+        <h4>Context</h4>
+        <div class="kv"><span class="k">Agent ID</span><span class="v">${evt.agent_id || '—'}</span></div>
+        <div class="kv"><span class="k">Run ID</span><span class="v">${evt.run_id || '—'}</span></div>
+      </div>
+      <div class="detail-section">
+        <h4>Payload</h4>
+        <pre class="payload">${JSON.stringify(evt.payload, null, 2)}</pre>
+      </div>
+    </div>`;
+}
+
+function setFilter(f, btn) {
+  state.filter = f;
+  document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  renderEvents();
+}
+
+function clearEvents() {
+  state.events = [];
+  state.selected = null;
+  Object.keys(state.stats).forEach(k => state.stats[k] = 0);
+  state.agents.clear();
+  updateAgentList();
+  renderEvents();
+  updateStats({event_type:'',severity:'info',payload:{}});
+}
+
+function exportEvents() {
+  const blob = new Blob([JSON.stringify(state.events, null, 2)], {type:'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `agentwall-events-${Date.now()}.json`;
+  a.click();
+}
+
+let threatTimer;
+function showThreatBanner(msg) {
+  const el = document.getElementById('threatBanner');
+  el.textContent = '🛡 ' + msg;
+  el.classList.add('show');
+  clearTimeout(threatTimer);
+  threatTimer = setTimeout(() => el.classList.remove('show'), 5000);
+}
+
+connect();
+</script>
+</body>
+</html>
