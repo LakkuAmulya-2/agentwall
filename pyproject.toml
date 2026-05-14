@@ -108,7 +108,7 @@ amazon_bedrock = [
 ]
 azure_ai = [
     "azure-ai-projects>=1.0.0",
-    "azure-identity>=1.15.0",
+    "azure-identity>=1.25.3",
     "openai>=1.30.0",
 ]
 # Distributed backends
