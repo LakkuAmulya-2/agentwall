@@ -113,7 +113,7 @@ azure_ai = [
 ]
 # Distributed backends
 redis = [
-    "redis[asyncio]>=5.0.0",
+    "redis[asyncio]>=7.4.0",
 ]
 kafka = [
     "aiokafka>=0.10.0",
