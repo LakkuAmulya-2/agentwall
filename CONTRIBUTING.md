@@ -61,6 +61,10 @@ ruff check agentwall/ tests/   # linting
 mypy agentwall/ --ignore-missing-imports  # type checking
 ```
 
+## Community Guidelines
+Please follow `CODE_OF_CONDUCT.md` in all discussions, issues, and pull requests.
+Use the GitHub issue templates for bug reports and feature requests.
+
 ## Submitting a PR
 
 1. Fork → branch (`feature/my-feature`)

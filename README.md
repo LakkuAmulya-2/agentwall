@@ -60,6 +60,19 @@ Open `http://localhost:8765` → real-time event stream, threat alerts, metrics.
 
 ---
 
+## Why AgentWall for Startups
+- Built for fast launch: security, governance, compliance, and observability in one middleware layer.
+- Open-source and self-hosted so startups can control risk, costs, and deployment.
+- Plug-and-play support for modern agent frameworks like LangChain, LangGraph, CrewAI, and OpenAI.
+- Audit-ready by default: immutable logs, policy enforcement, and dashboard monitoring.
+
+## Community & Contribution
+- Please read `CONTRIBUTING.md` and `CODE_OF_CONDUCT.md` before opening issues or PRs.
+- Use the included issue templates for bugs and feature requests.
+- Roadmap, release notes, and future milestones are available in `docs/ROADMAP.md`.
+
+---
+
 ## Features
 
 ### 🔐 Security

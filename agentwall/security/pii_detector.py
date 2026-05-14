@@ -21,6 +21,7 @@ import logging
 import re
 import urllib.parse
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from agentwall.core.config import SecurityConfig
@@ -87,10 +88,12 @@ _PII_PATTERNS: list[tuple[str, str, str]] = [
     ("CA_SIN", r"\b\d{3}[\s\-]\d{3}[\s\-]\d{3}\b", "[SIN REDACTED]"),
 ]
 
-_COMPILED_PII = [
-    (label, re.compile(pattern), redacted)
-    for label, pattern, redacted in _PII_PATTERNS
-]
+@lru_cache(maxsize=1)
+def _get_compiled_pii() -> list[tuple[str, re.Pattern, str]]:
+    return [
+        (label, re.compile(pattern), redacted)
+        for label, pattern, redacted in _PII_PATTERNS
+    ]
 
 # URL PII query params to scan
 _PII_URL_PARAMS = frozenset({
@@ -178,7 +181,7 @@ def detect_and_redact(text: str) -> tuple[str, list[PIIMatch]]:
     matches: list[PIIMatch] = []
 
     # First pass: collect all matches against original text
-    for label, pattern, replacement in _COMPILED_PII:
+    for label, pattern, replacement in _get_compiled_pii():
         for m in pattern.finditer(text):
             matches.append(PIIMatch(
                 pii_type=label,
@@ -190,7 +193,7 @@ def detect_and_redact(text: str) -> tuple[str, list[PIIMatch]]:
 
     # Second pass: build redacted text by applying all substitutions in order
     redacted = text
-    for label, pattern, replacement in _COMPILED_PII:
+    for label, pattern, replacement in _get_compiled_pii():
         redacted = pattern.sub(replacement, redacted)
 
     # URL-embedded PII check (on original text)

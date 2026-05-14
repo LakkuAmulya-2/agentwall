@@ -17,7 +17,6 @@ import ipaddress
 import logging
 import re
 import socket
-from typing import Any
 from urllib.parse import urlparse
 
 from agentwall.core.context import RunContext
@@ -152,7 +151,15 @@ class NetworkEgressGuard(Interceptor):
     async def _check_url(self, url: str, tool_name: str, context: RunContext) -> None:
         try:
             parsed = urlparse(url)
-        except Exception:
+        except ValueError as exc:
+            logger.warning("Invalid URL format for network egress guard: %s (%s)", url[:100], exc)
+            raise InterceptorError(
+                f"Invalid URL format: {url}",
+                severity="critical",
+                details={"url": url[:200], "tool": tool_name},
+            )
+        except Exception as exc:
+            logger.warning("Unexpected URL parse failure: %s (%s)", url[:100], exc)
             return
 
         scheme = parsed.scheme.lower()

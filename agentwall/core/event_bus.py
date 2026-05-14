@@ -4,10 +4,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Callable, Coroutine
+from typing import Any
 from uuid import uuid4
 
 logger = logging.getLogger("agentwall.event_bus")
@@ -141,15 +142,29 @@ class EventBus:
                 pass
 
     async def _worker(self) -> None:
-        while self._running:
-            try:
-                event = await asyncio.wait_for(self._queue.get(), timeout=1.0)
-                await self._dispatch(event)
-                self._queue.task_done()
-            except asyncio.TimeoutError:
-                continue
-            except Exception as e:
-                logger.error("EventBus dispatch error: %s", e)
+        try:
+            while self._running:
+                try:
+                    event = await asyncio.wait_for(self._queue.get(), timeout=1.0)
+                    await self._dispatch(event)
+                    self._queue.task_done()
+                except asyncio.TimeoutError:
+                    continue
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    logger.error("EventBus dispatch error: %s", e)
+        finally:
+            # Ensure any remaining events are flushed when the worker stops.
+            while not self._queue.empty():
+                try:
+                    event = self._queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                try:
+                    await self._dispatch(event)
+                except Exception as e:
+                    logger.error("Error flushing event during worker shutdown: %s", e)
 
     async def _dispatch(self, event: AgentWallEvent) -> None:
         handlers = self._handlers.get(event.event_type.value, []) + self._wildcard
