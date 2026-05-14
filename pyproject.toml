@@ -139,7 +139,7 @@ all = [
     "agentwall[dashboard,metrics,tracing,langchain,langgraph,crewai,openai,openai_agents,pydantic_ai,llamaindex,anthropic,redis,ml,haystack,autogen,semantic_kernel,google_genai,gemma,shieldgemma]",
 ]
 dev = [
-    "pytest>=8.0",
+    "pytest>=9.0.3",
     "pytest-asyncio>=0.23",
     "pytest-cov>=5.0",
     "mypy>=1.10",
