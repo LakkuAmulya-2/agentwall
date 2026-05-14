@@ -1,0 +1,83 @@
+version: '3.8'
+
+services:
+  agentwall:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: agentwall
+    ports:
+      - "8765:8765"  # Dashboard
+      - "9090:9090"  # Metrics
+    environment:
+      AGENTWALL_ENV: production
+      AGENTWALL_CONFIG_FILE: /app/agentwall.yaml
+      AGENTWALL_AUDIT_LOG: /var/log/agentwall/audit.jsonl
+    volumes:
+      - ./agentwall.yaml:/app/agentwall.yaml:ro
+      - ./policies:/app/policies:ro
+      - agentwall-logs:/var/log/agentwall
+      - agentwall-state:/var/run/agentwall
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8765/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 5s
+    networks:
+      - agentwall-net
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9091:9090"
+    volumes:
+      - ./prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
+      - prometheus-data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yaml"
+      - "--storage.tsdb.path=/prometheus"
+    networks:
+      - agentwall-net
+    depends_on:
+      - agentwall
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: false
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana-dashboards.json:/etc/grafana/provisioning/dashboards/agentwall.json:ro
+    networks:
+      - agentwall-net
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    container_name: jaeger
+    ports:
+      - "6831:6831/udp"  # Jaeger agent
+      - "16686:16686"     # UI
+    networks:
+      - agentwall-net
+    restart: unless-stopped
+
+volumes:
+  agentwall-logs:
+  agentwall-state:
+  prometheus-data:
+  grafana-data:
+
+networks:
+  agentwall-net:
+    driver: bridge

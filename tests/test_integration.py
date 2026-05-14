@@ -79,6 +79,7 @@ class TestFullRun:
     @pytest.mark.asyncio
     async def test_loop_detection_in_full_run(self, wall):
         wall.config.reliability.max_iterations = 5
+        wall.config.safety.enable_self_learning = False  # disable new learner for this test
         wall._chain._interceptors = []
         wall._setup_interceptors()
 
@@ -86,4 +87,4 @@ class TestFullRun:
             async with wall.guard(agent_id="looper") as ctx:
                 for i in range(10):
                     await wall.chain.run_on_step_start({"fn": "step", "args": (), "kwargs": {}}, ctx)
-        assert ctx.iteration_count >= 2  # similarity detector fires early (correct behaviour)
+        assert "loop" in str(exc_info.value).lower() or "repeated" in str(exc_info.value).lower() or "pattern" in str(exc_info.value).lower()

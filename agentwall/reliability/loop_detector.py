@@ -65,11 +65,26 @@ class LoopDetectorInterceptor(Interceptor):
             )
 
         # Content similarity loop detection
-        current_hash = _content_hash(step_data)
+        # Build a content sample (truncated) for SequenceMatcher comparison;
+        # the hash is kept as a cheap dedup key.
+        raw_text = str(step_data) if not isinstance(step_data, str) else step_data
+        content_sample = raw_text[:2000]
+        current_hash = _content_hash(raw_text)
         recent = context.step_hashes[-_WINDOW:]
 
-        for past_hash in recent:
-            sim = _similarity(current_hash, past_hash)
+        for entry in recent:
+            # Support both old plain-string entries and new (hash, content) tuples
+            if isinstance(entry, tuple):
+                past_hash, past_content = entry
+            else:
+                past_hash, past_content = entry, entry  # legacy: compare hash string
+
+            # Fast path: identical hash → skip SequenceMatcher
+            if current_hash == past_hash:
+                sim = 1.0
+            else:
+                sim = _similarity(content_sample, past_content)
+
             if sim >= self._threshold:
                 await self._bus.publish(AgentWallEvent(
                     event_type=EventType.LOOP_DETECTED,
@@ -93,5 +108,5 @@ class LoopDetectorInterceptor(Interceptor):
                     details={"similarity": sim, "iteration": context.iteration_count},
                 )
 
-        context.step_hashes.append(current_hash)
+        context.step_hashes.append((current_hash, content_sample))
         return step_data

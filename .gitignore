@@ -23,3 +23,15 @@ htmlcov/
 .DS_Store
 Thumbs.db
 node_modules/
+
+# AgentWall generated files
+agentwall_audit.jsonl
+agentwall_learning.db
+agentwall_trust.json
+
+# IDE
+.vscode/
+.idea/
+
+# Hypothesis testing
+.hypothesis/

@@ -1,5 +1,5 @@
 """
-Tool call validator.
+Tool call validator with schema validation support.
 
 Enforces:
 - Allowlist / blocklist of tool names
@@ -21,13 +21,21 @@ from agentwall.core.interceptor import Interceptor, InterceptorError
 
 logger = logging.getLogger("agentwall.security.tool_validator")
 
+try:
+    import jsonschema
+    JSONSCHEMA_AVAILABLE = True
+except ImportError:
+    JSONSCHEMA_AVAILABLE = False
+
 # Argument value patterns that indicate abuse
 _DANGEROUS_ARG_PATTERNS: list[tuple[str, str]] = [
     (r"\.\.[/\\]", "path_traversal"),
+    (r"(?i)(%2e%2e[%2f%5c]|%252e%252e)", "path_traversal"),  # URL-encoded traversal
     (r"(?i)(;|&&|\|\|)\s*(rm|del|format|drop|shutdown|curl|wget|nc)\b", "command_injection"),
     (r"(?i)\b(exec|eval|system|popen|subprocess)\s*\(", "code_execution"),
     (r"(?i)(\$\(|`)", "shell_expansion"),
     (r"(?i)\b(union\s+select|insert\s+into|drop\s+table|delete\s+from)\b", "sql_injection"),
+    (r"(?i)('\s*(or|and)\s*'?\d|--\s*$|;\s*(drop|delete|truncate|insert))", "sql_injection"),  # classic SQLi
     (r"<\s*script\s*>", "xss"),
     (r"(?i)(/etc/passwd|/etc/shadow|C:\\Windows\\System32)", "sensitive_path"),
 ]
@@ -77,12 +85,34 @@ class ToolValidatorInterceptor(Interceptor):
         self._blocked = set(t.lower() for t in config.blocked_tools)
         self._allowed = set(t.lower() for t in config.allowed_tools)
         self._bus = get_bus()
+        self._schemas: dict[str, dict[str, Any]] = {}  # tool_name -> JSON Schema
+
+    def register_tool_schema(self, tool_name: str, schema: dict[str, Any]) -> None:
+        """Register a JSON Schema for a tool's arguments validation."""
+        self._schemas[tool_name.lower()] = schema
+        logger.debug("Registered schema for tool: %s", tool_name)
+
+    @staticmethod
+    def _normalize_tool_name(tool_name: str) -> str:
+        """
+        Normalize tool name for case-insensitive, fully-qualified comparison.
+        e.g. 'Namespace.Web_Search' → 'web_search'
+             'mcp:filesystem:read_file' → 'read_file'
+        """
+        # Lowercase first
+        name = tool_name.lower()
+        # Strip namespace prefix (last segment after . or :)
+        for sep in (".", ":"):
+            if sep in name:
+                name = name.rsplit(sep, 1)[-1]
+        return name
 
     async def before_tool(self, tool_name: str, args: dict, context: RunContext) -> dict:
         name_lower = tool_name.lower()
+        name_normalized = self._normalize_tool_name(tool_name)
 
-        # 1. Blocklist check
-        if name_lower in self._blocked:
+        # 1. Blocklist check (both raw lowercase and normalized)
+        if name_lower in self._blocked or name_normalized in self._blocked:
             await self._bus.publish(AgentWallEvent(
                 event_type=EventType.TOOL_BLOCKED,
                 agent_id=context.agent_id,
@@ -96,8 +126,8 @@ class ToolValidatorInterceptor(Interceptor):
                 details={"tool": tool_name},
             )
 
-        # 2. Allowlist check (if configured)
-        if self._allowed and name_lower not in self._allowed:
+        # 2. Allowlist check (if configured) — both raw and normalized
+        if self._allowed and name_lower not in self._allowed and name_normalized not in self._allowed:
             await self._bus.publish(AgentWallEvent(
                 event_type=EventType.TOOL_BLOCKED,
                 agent_id=context.agent_id,
@@ -110,7 +140,30 @@ class ToolValidatorInterceptor(Interceptor):
                 severity="critical",
             )
 
-        # 3. Dangerous argument scan
+        # 3. JSON Schema validation (if registered)
+        if JSONSCHEMA_AVAILABLE and name_lower in self._schemas:
+            try:
+                schema = self._schemas[name_lower]
+                jsonschema.validate(instance=args, schema=schema)
+            except jsonschema.ValidationError as e:
+                await self._bus.publish(AgentWallEvent(
+                    event_type=EventType.THREAT_DETECTED,
+                    agent_id=context.agent_id,
+                    run_id=context.run_id,
+                    severity="warning",
+                    payload={
+                        "threat": "invalid_tool_args",
+                        "tool": tool_name,
+                        "error": str(e.message),
+                        "path": list(e.absolute_path),
+                    },
+                ))
+                logger.warning("Tool %s argument validation failed: %s", tool_name, e.message)
+                # Log but don't block — may be intentional
+            except Exception as e:
+                logger.error("Schema validation failed for tool %s: %s", tool_name, e)
+
+        # 4. Dangerous argument scan
         findings = _scan_args(args)
         if findings:
             await self._bus.publish(AgentWallEvent(
@@ -124,14 +177,14 @@ class ToolValidatorInterceptor(Interceptor):
                     "findings": [{"arg": a, "snippet": s, "label": l} for a, s, l in findings],
                 },
             ))
-            context.record_threat("malicious_tool_args", {"tool": tool_name, "findings": findings})
+            await context.record_threat("malicious_tool_args", {"tool": tool_name, "findings": findings})
             raise InterceptorError(
                 f"Dangerous arguments detected for tool '{tool_name}': {findings[0][2]}",
                 severity="critical",
                 details={"tool": tool_name, "findings": findings},
             )
 
-        # 4. High-risk tool warning
+        # 6. High-risk tool warning
         if name_lower in _HIGH_RISK_TOOLS:
             await self._bus.publish(AgentWallEvent(
                 event_type=EventType.ANOMALY_DETECTED,
@@ -142,8 +195,8 @@ class ToolValidatorInterceptor(Interceptor):
             ))
             logger.warning("High-risk tool invoked | tool=%s run=%s", tool_name, context.run_id)
 
-        # 5. Record and track per-run tool frequency
-        context.record_tool_call(tool_name, args)
+        # 7. Record and track per-run tool frequency
+        await context.record_tool_call(tool_name, args)
         tool_count = sum(1 for tc in context.tool_calls if tc["tool"] == tool_name)
         if tool_count > 20:
             await self._bus.publish(AgentWallEvent(

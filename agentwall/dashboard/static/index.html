@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>AgentWall — Real-Time AI Agent Monitor</title>
+<!-- Chart.js for real-time charts -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <style>
   :root {
     --bg: #0d1117; --surface: #161b22; --border: #30363d;
@@ -13,6 +15,14 @@
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: var(--bg); color: var(--text); font-family: var(--font); font-size: 13px; }
+
+  /* Charts panel */
+  .charts-panel { padding: 12px; border-bottom: 1px solid var(--border); background: var(--surface); }
+  .charts-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+  .chart-card { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+  .chart-card h4 { color: var(--muted); font-size: 10px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: 0.5px; margin-bottom: 8px; }
+  .chart-card canvas { max-height: 120px; }
 
   /* Layout */
   .layout { display: grid; grid-template-rows: 56px 1fr; height: 100vh; }
@@ -91,6 +101,23 @@
   .threat-banner { display: none; position: fixed; top: 60px; right: 16px;
     background: var(--red); color: #fff; padding: 12px 16px; border-radius: 8px;
     font-weight: 600; z-index: 100; animation: slideIn 0.3s ease; max-width: 320px; }
+  .hitl-modal {
+    display: none; position: fixed; inset: 0; background: rgba(5,8,13,0.82); z-index: 200;
+    backdrop-filter: blur(4px); align-items: center; justify-content: center;
+  }
+  .hitl-modal.show { display: flex; }
+  .hitl-card { width: min(540px, calc(100% - 40px)); background: var(--surface);
+    border: 1px solid var(--border); border-radius: 18px; padding: 24px;
+    box-shadow: 0 30px 60px rgba(0,0,0,0.35); }
+  .hitl-card h3 { margin-bottom: 12px; font-size: 18px; }
+  .hitl-card p { color: var(--muted); margin-bottom: 16px; font-size: 13px; }
+  .hitl-card pre { background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px; font-size: 12px; overflow-x: auto; color: var(--text); margin-bottom: 18px; }
+  .hitl-actions { display: flex; gap: 10px; justify-content: flex-end; }
+  .hitl-actions .btn { min-width: 110px; }
+  .policy-modal .hitl-card { width: min(720px, calc(100% - 40px)); }
+  .btn-danger { background: var(--red); color: #fff; }
+  .btn-secondary { background: transparent; border: 1px solid var(--border); color: var(--text); }
   @keyframes slideIn { from { transform: translateX(120%); } to { transform: translateX(0); } }
   .threat-banner.show { display: block; }
 
@@ -114,6 +141,8 @@
     <div class="status-dot" id="statusDot"></div>
     <span class="status-label" id="statusLabel">Connecting…</span>
     <div class="spacer"></div>
+    <button class="btn btn-ghost" onclick="openPolicyEditor()">Policy Editor</button>
+    <button class="btn btn-danger" onclick="killSelectedRun()">Kill Run</button>
     <button class="btn btn-ghost" onclick="clearEvents()">Clear</button>
     <button class="btn btn-ghost" onclick="exportEvents()">Export</button>
     <button class="btn" onclick="location.href='/metrics'" target="_blank">Metrics</button>
@@ -205,23 +234,71 @@
 
 <!-- Threat toast -->
 <div class="threat-banner" id="threatBanner"></div>
+<div class="hitl-modal" id="hitlModal">
+  <div class="hitl-card">
+    <h3>Human Approval Required</h3>
+    <p>This agent is requesting approval for a high-risk action. Review the request and approve or deny it.</p>
+    <div class="detail-section">
+      <div class="kv"><span class="k">Request ID</span><span class="v" id="hitlRequestId">—</span></div>
+      <div class="kv"><span class="k">Agent</span><span class="v" id="hitlAgentId">—</span></div>
+      <div class="kv"><span class="k">Run</span><span class="v" id="hitlRunId">—</span></div>
+      <div class="kv"><span class="k">Action</span><span class="v" id="hitlActionType">—</span></div>
+    </div>
+    <pre id="hitlPayload">No details available.</pre>
+    <div class="hitl-actions">
+      <button class="btn btn-secondary" onclick="denyHitl()">Deny</button>
+      <button class="btn" onclick="approveHitl()">Approve</button>
+    </div>
+  </div>
+</div>
+<div class="hitl-modal policy-modal" id="policyModal">
+  <div class="hitl-card">
+    <h3>Policy Editor (Preview)</h3>
+    <p>This editor is a startup-grade stub that loads policies from the policy service and allows review before future save capability.</p>
+    <pre id="policyPayload">Loading policies…</pre>
+    <div class="hitl-actions">
+      <button class="btn btn-secondary" onclick="savePolicyChanges()">Save</button>
+      <button class="btn btn-secondary" onclick="closePolicyEditor()">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Charts panel (above main grid) -->
+<div class="charts-panel" id="chartsPanel" style="display:none">
+  <div class="charts-grid">
+    <div class="chart-card">
+      <h4>Events / min (last 10 min)</h4>
+      <canvas id="chartEvents"></canvas>
+    </div>
+    <div class="chart-card">
+      <h4>Threat breakdown</h4>
+      <canvas id="chartThreats"></canvas>
+    </div>
+    <div class="chart-card">
+      <h4>Agent timeline</h4>
+      <canvas id="chartAgents"></canvas>
+    </div>
+  </div>
+</div>
 
 <script>
 const state = {
   events: [],
   filter: 'all',
   selected: null,
+  selectedRunId: null,
   stats: {
     total: 0, runs: 0, threats: 0, pii: 0,
     toolBlocks: 0, policy: 0, loops: 0, budget: 0,
     secrets: 0, hallucinations: 0, constitutional: 0, drift: 0, hitl: 0,
     accessDenied: 0, deadlocks: 0, contextTruncated: 0
   },
-  agents: new Set()
+  agents: new Set(),
+  activeRuns: []
 };
 
 // WebSocket
-let ws, reconnectTimer;
+let ws, reconnectTimer, runRefreshInterval;
 
 function connect() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
@@ -232,13 +309,18 @@ function connect() {
     document.getElementById('statusDot').classList.add('connected');
     document.getElementById('statusLabel').textContent = 'Connected';
     clearTimeout(reconnectTimer);
+    refreshActiveRuns();
+    if (runRefreshInterval) {
+      clearInterval(runRefreshInterval);
+    }
+    runRefreshInterval = setInterval(refreshActiveRuns, 10000);
   };
 
   ws.onmessage = ({ data }) => {
     let evt;
     try { evt = JSON.parse(data); } catch { return; }
     if (evt.type === 'ping') return;
-    handleEvent(evt);
+    window.handleEvent ? window.handleEvent(evt) : handleEvent(evt);
   };
 
   ws.onclose = ws.onerror = () => {
@@ -254,6 +336,14 @@ function handleEvent(evt) {
   if (evt.agent_id) state.agents.add(evt.agent_id);
   updateAgentList();
   renderEvents();
+
+  if (evt.event_type === 'safety.hitl_request') {
+    showHitlModal(evt);
+  }
+
+  if (evt.run_id) {
+    state.selectedRunId = evt.run_id;
+  }
 
   // Flash threat toast for critical events
   const isCritical = evt.severity === 'critical';
@@ -273,6 +363,7 @@ function updateStats(evt) {
   if (et === 'agent.start') state.stats.runs++;
   if (et === 'security.threat') state.stats.threats++;
   if (et === 'security.pii') state.stats.pii++;
+  if (et === 'safety.hitl_request') state.stats.hitl++;
   if (et === 'tool.blocked') state.stats.toolBlocks++;
   if (et === 'governance.policy_violation') state.stats.policy++;
   if (et === 'reliability.loop') state.stats.loops++;
@@ -283,7 +374,6 @@ function updateStats(evt) {
   if (threat === 'hallucination_risk') state.stats.hallucinations++;
   if (threat === 'constitutional_violation') state.stats.constitutional++;
   if (threat === 'behavior_drift') state.stats.drift++;
-  if (et === 'security.hitl_request') state.stats.hitl++;
 
   // Trust stats
   if (et === 'security.access_denied') state.stats.accessDenied++;
@@ -308,15 +398,26 @@ function updateStats(evt) {
   document.getElementById('statContextTruncated').textContent = state.stats.contextTruncated;
 }
 
+function selectRun(runId) {
+  state.selectedRunId = runId;
+  showThreatBanner(`Selected run ${runId.slice(0, 8)}`);
+}
+
 function updateAgentList() {
   const el = document.getElementById('agentList');
-  if (state.agents.size === 0) {
+  if (state.activeRuns.length === 0) {
     el.textContent = 'No active agents'; return;
   }
-  el.innerHTML = [...state.agents].map(a =>
-    `<div style="display:flex;align-items:center;gap:6px;margin-bottom:4px">
-      <div style="width:6px;height:6px;border-radius:50%;background:var(--green)"></div>
-      <span style="color:var(--text)">${a}</span>
+  el.innerHTML = state.activeRuns.map(run =>
+    `<div onclick="selectRun('${run.run_id}')" style="display:flex;align-items:center;gap:8px;margin-bottom:8px;padding:10px;border:1px solid var(--border);border-radius:10px;cursor:pointer;${state.selectedRunId === run.run_id ? 'background: rgba(96, 165, 250, 0.12);border-color:rgba(96,165,250,0.6);' : ''}">
+      <div style="width:8px;height:8px;border-radius:50%;background:${run.killed ? 'var(--red)' : 'var(--green)'}"></div>
+      <div style="flex:1;min-width:0">
+        <div style="font-size:12px;color:var(--text);font-weight:700">${run.agent_id}</div>
+        <div style="font-size:11px;color:var(--muted);">run ${run.run_id.slice(0,8)} ${run.killed ? '(killed)' : ''}</div>
+      </div>
+      <div style="font-size:11px;color:var(--muted);text-align:right;min-width:120px">
+        ${run.tainted ? '<span style="color:var(--yellow)">Tainted</span>' : 'Clean'}
+      </div>
     </div>`
   ).join('');
 }
@@ -415,7 +516,9 @@ function setFilter(f, btn) {
 function clearEvents() {
   state.events = [];
   state.selected = null;
+  state.selectedRunId = null;
   Object.keys(state.stats).forEach(k => state.stats[k] = 0);
+  state.activeRuns = [];
   state.agents.clear();
   updateAgentList();
   renderEvents();
@@ -431,15 +534,240 @@ function exportEvents() {
 }
 
 let threatTimer;
-function showThreatBanner(msg) {
-  const el = document.getElementById('threatBanner');
-  el.textContent = '🛡 ' + msg;
-  el.classList.add('show');
-  clearTimeout(threatTimer);
-  threatTimer = setTimeout(() => el.classList.remove('show'), 5000);
+async function refreshActiveRuns() {
+  const params = new URLSearchParams(location.search);
+  const token = params.get('token');
+  const url = `/api/runs${token ? '?token=' + encodeURIComponent(token) : ''}`;
+  try {
+    const response = await fetch(url);
+    const json = await response.json();
+    state.activeRuns = json.active_runs || [];
+    updateAgentList();
+  } catch (err) {
+    console.warn('Failed to fetch active runs', err);
+  }
+}
+
+function showHitlModal(evt) {
+  document.getElementById('hitlRequestId').textContent = evt.payload.request_id || 'unknown';
+  document.getElementById('hitlAgentId').textContent = evt.agent_id || 'unknown';
+  document.getElementById('hitlRunId').textContent = evt.run_id || 'unknown';
+  document.getElementById('hitlActionType').textContent = evt.payload.action || 'unknown';
+  document.getElementById('hitlPayload').textContent = JSON.stringify(evt.payload, null, 2);
+  document.getElementById('hitlModal').classList.add('show');
+}
+
+async function approveHitl() {
+  return await _sendHitlAction('approve');
+}
+
+async function denyHitl() {
+  return await _sendHitlAction('deny');
+}
+
+async function _sendHitlAction(action) {
+  const requestId = document.getElementById('hitlRequestId').textContent;
+  const params = new URLSearchParams(location.search);
+  const token = params.get('token');
+  const url = `/api/hitl/${requestId}${token ? '?token=' + encodeURIComponent(token) : ''}`;
+  try {
+    await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action }),
+    });
+    document.getElementById('hitlModal').classList.remove('show');
+  } catch (err) {
+    console.error('HITL action failed', err);
+    alert('Failed to send approval decision. Check dashboard authentication.');
+  }
+}
+
+async function killSelectedRun() {
+  const runId = state.selectedRunId;
+  if (!runId) {
+    alert('Select a run event first to kill that run.');
+    return;
+  }
+  const params = new URLSearchParams(location.search);
+  const token = params.get('token');
+  const url = `/api/runs/${runId}/kill${token ? '?token=' + encodeURIComponent(token) : ''}`;
+  try {
+    await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'dashboard kill action' }),
+    });
+    showThreatBanner(`Run ${runId} kill requested`);
+  } catch (err) {
+    console.error('Kill request failed', err);
+    alert('Failed to kill run. Check that the selected run is active.');
+  }
+}
+
+async function openPolicyEditor() {
+  const params = new URLSearchParams(location.search);
+  const token = params.get('token');
+  const url = `/api/policies${token ? '?token=' + encodeURIComponent(token) : ''}`;
+  try {
+    const response = await fetch(url);
+    const json = await response.json();
+    document.getElementById('policyPayload').textContent = json.policy || json;
+    document.getElementById('policyModal').classList.add('show');
+  } catch (err) {
+    console.error('Policy editor failed', err);
+    alert('Unable to load policy data.');
+  }
+}
+
+async function savePolicyChanges() {
+  const policyText = document.getElementById('policyPayload').textContent;
+  const params = new URLSearchParams(location.search);
+  const token = params.get('token');
+  const url = `/api/policies${token ? '?token=' + encodeURIComponent(token) : ''}`;
+  try {
+    await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ policy: policyText }),
+    });
+    showThreatBanner('Policy saved successfully');
+  } catch (err) {
+    console.error('Save policy failed', err);
+    alert('Unable to save policies.');
+  }
+}
+
+function closePolicyEditor() {
+  document.getElementById('policyModal').classList.remove('show');
 }
 
 connect();
+
+// ─── Charts ──────────────────────────────────────────────────────────────────
+
+const CHART_DEFAULTS = {
+  responsive: true,
+  maintainAspectRatio: false,
+  plugins: { legend: { display: false } },
+  scales: {
+    x: { ticks: { color: '#8b949e', font: { size: 9 } }, grid: { color: '#21262d' } },
+    y: { ticks: { color: '#8b949e', font: { size: 9 } }, grid: { color: '#21262d' }, beginAtZero: true },
+  },
+};
+
+// Events-per-minute rolling chart (last 10 minutes, 1 bucket per minute)
+const eventsPerMin = new Array(10).fill(0);
+const eventsLabels = Array.from({ length: 10 }, (_, i) => `-${9 - i}m`);
+let currentMinuteBucket = 0;
+let lastMinuteTs = Date.now();
+
+const chartEvents = new Chart(document.getElementById('chartEvents'), {
+  type: 'line',
+  data: {
+    labels: eventsLabels,
+    datasets: [{
+      data: [...eventsPerMin],
+      borderColor: '#58a6ff',
+      backgroundColor: 'rgba(88,166,255,0.1)',
+      fill: true,
+      tension: 0.4,
+      pointRadius: 2,
+    }],
+  },
+  options: { ...CHART_DEFAULTS },
+});
+
+// Threat breakdown doughnut
+const chartThreats = new Chart(document.getElementById('chartThreats'), {
+  type: 'doughnut',
+  data: {
+    labels: ['Injection', 'PII', 'Loops', 'Budget', 'Policy', 'Other'],
+    datasets: [{
+      data: [0, 0, 0, 0, 0, 0],
+      backgroundColor: ['#f85149', '#d29922', '#e3b341', '#bc8cff', '#58a6ff', '#8b949e'],
+      borderWidth: 0,
+    }],
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: {
+      legend: {
+        display: true,
+        position: 'right',
+        labels: { color: '#8b949e', font: { size: 9 }, boxWidth: 10, padding: 6 },
+      },
+    },
+  },
+});
+
+// Agent timeline bar chart
+const agentTimeline = {};
+const chartAgents = new Chart(document.getElementById('chartAgents'), {
+  type: 'bar',
+  data: {
+    labels: [],
+    datasets: [{
+      label: 'Events',
+      data: [],
+      backgroundColor: '#3fb950',
+      borderRadius: 3,
+    }],
+  },
+  options: {
+    ...CHART_DEFAULTS,
+    plugins: { legend: { display: false } },
+    indexAxis: 'y',
+  },
+});
+
+function updateCharts(evt) {
+  // Events per minute
+  const now = Date.now();
+  if (now - lastMinuteTs >= 60000) {
+    eventsPerMin.shift();
+    eventsPerMin.push(currentMinuteBucket);
+    currentMinuteBucket = 0;
+    lastMinuteTs = now;
+    chartEvents.data.datasets[0].data = [...eventsPerMin];
+    chartEvents.update('none');
+  } else {
+    currentMinuteBucket++;
+    eventsPerMin[eventsPerMin.length - 1] = currentMinuteBucket;
+    chartEvents.data.datasets[0].data = [...eventsPerMin];
+    chartEvents.update('none');
+  }
+
+  // Threat breakdown
+  const td = chartThreats.data.datasets[0].data;
+  const et = evt.event_type;
+  if (et === 'security.threat') td[0]++;
+  else if (et === 'security.pii') td[1]++;
+  else if (et === 'reliability.loop') td[2]++;
+  else if (et === 'reliability.budget_exceeded') td[3]++;
+  else if (et === 'governance.policy_violation') td[4]++;
+  else td[5]++;
+  chartThreats.update('none');
+
+  // Agent timeline
+  const aid = evt.agent_id || 'unknown';
+  agentTimeline[aid] = (agentTimeline[aid] || 0) + 1;
+  const sorted = Object.entries(agentTimeline).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  chartAgents.data.labels = sorted.map(([k]) => k);
+  chartAgents.data.datasets[0].data = sorted.map(([, v]) => v);
+  chartAgents.update('none');
+
+  // Show charts panel once we have data
+  document.getElementById('chartsPanel').style.display = 'block';
+}
+
+// Patch handleEvent to also update charts
+const _origHandleEvent = handleEvent;
+window.handleEvent = function(evt) {
+  _origHandleEvent(evt);
+  updateCharts(evt);
+};
 </script>
 </body>
 </html>

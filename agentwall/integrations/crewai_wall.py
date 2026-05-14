@@ -18,6 +18,17 @@ from agentwall.core.interceptor import InterceptorError
 logger = logging.getLogger("agentwall.integrations.crewai")
 
 
+def _run_sync(coro: Any) -> Any:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    raise RuntimeError(
+        "CrewAI sync wrapper cannot be used inside an active event loop. "
+        "Use the async API or call tool functions from a top-level synchronous context."
+    )
+
+
 def guarded_tool(wall: Any, tool_name: str | None = None):
     """
     Decorator for CrewAI tool functions.
@@ -43,9 +54,7 @@ def guarded_tool(wall: Any, tool_name: str | None = None):
             args_dict = dict(bound.arguments)
 
             try:
-                checked_args = asyncio.get_event_loop().run_until_complete(
-                    wall.check_tool_call(name, args_dict, ctx)
-                )
+                checked_args = _run_sync(wall.check_tool_call(name, args_dict, ctx))
             except InterceptorError as e:
                 logger.error("CrewAI tool '%s' blocked: %s", name, e)
                 return f"[BLOCKED by AgentWall: {e}]"
@@ -60,9 +69,7 @@ def guarded_tool(wall: Any, tool_name: str | None = None):
             result = fn(*args, **kwargs)
 
             try:
-                result = asyncio.get_event_loop().run_until_complete(
-                    wall.audit_tool_result(name, result, ctx)
-                )
+                result = _run_sync(wall.audit_tool_result(name, result, ctx))
             except InterceptorError as e:
                 logger.error("CrewAI tool '%s' result blocked: %s", name, e)
                 return f"[RESULT BLOCKED by AgentWall: {e}]"
@@ -104,7 +111,14 @@ class ProtectedCrew:
             async with self._wall.guard(agent_id=agent_id) as ctx:
                 return self._crew.kickoff(inputs=inputs)
 
-        return asyncio.get_event_loop().run_until_complete(_run())
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(_run())
+        raise RuntimeError(
+            "ProtectedCrew.kickoff cannot be used inside an active event loop. "
+            "Use akickoff() when already asynchronous."
+        )
 
     async def akickoff(self, inputs: dict | None = None, agent_id: str = "crewai-crew") -> Any:
         async with self._wall.guard(agent_id=agent_id) as ctx:

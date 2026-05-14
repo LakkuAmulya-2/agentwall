@@ -116,7 +116,7 @@ class MemoryGuard:
                     "snippet": snippet,
                 },
             ))
-            context.record_threat("memory_poisoning_write", {"key": key, "label": label})
+            await context.record_threat("memory_poisoning_write", {"key": key, "label": label})
             logger.warning(
                 "Memory poisoning attempt on write | key=%s label=%s score=%.2f run=%s",
                 key, label, score, context.run_id[:8],
@@ -141,7 +141,7 @@ class MemoryGuard:
                 severity="warning",
                 payload={"threat": "memory_poisoning_write", "key": key, "pattern": matched_pattern},
             ))
-            context.record_threat("memory_poisoning_write", {"key": key, "pattern": matched_pattern})
+            await context.record_threat("memory_poisoning_write", {"key": key, "pattern": matched_pattern})
             logger.warning("Memory poisoning pattern | key=%s pattern=%s run=%s", key, matched_pattern, context.run_id[:8])
             self._store[key] = MemoryEntry(key=key, content=content, quarantined=True, threat_label=matched_pattern)
             return

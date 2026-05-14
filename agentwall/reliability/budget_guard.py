@@ -18,26 +18,62 @@ from agentwall.core.interceptor import Interceptor, InterceptorError
 
 logger = logging.getLogger("agentwall.reliability.budget")
 
-# Cost per 1K tokens (input+output blended estimate) by model family
-_COST_PER_1K: dict[str, float] = {
-    "gpt-4o": 0.0075,
-    "gpt-4": 0.045,
-    "gpt-3.5": 0.002,
-    "claude-3-opus": 0.045,
-    "claude-3-sonnet": 0.009,
-    "claude-3-haiku": 0.00125,
-    "claude-sonnet-4": 0.009,
-    "claude-opus-4": 0.045,
-    "gemini-pro": 0.0035,
-    "default": 0.01,
-}
+# Cost per 1K tokens (input+output blended estimate) by model family.
+# MOST-SPECIFIC PREFIXES FIRST — order matters because matching uses
+# longest-prefix semantics to avoid "gpt-4" capturing "gpt-4o" pricing.
+_COST_PER_1K: tuple[tuple[str, float], ...] = (
+    # OpenAI
+    ("gpt-4o-mini", 0.000375),
+    ("gpt-4o", 0.0075),
+    ("gpt-4-turbo", 0.020),
+    ("gpt-4.1", 0.010),
+    ("gpt-4", 0.045),
+    ("gpt-3.5", 0.002),
+    ("o1-mini", 0.012),
+    ("o1", 0.060),
+    # Anthropic
+    ("claude-opus-4", 0.045),
+    ("claude-sonnet-4", 0.009),
+    ("claude-haiku-4", 0.0015),
+    ("claude-3-opus", 0.045),
+    ("claude-3-sonnet", 0.009),
+    ("claude-3-haiku", 0.00125),
+    ("claude-3.5-sonnet", 0.009),
+    ("claude-3.5-haiku", 0.0015),
+    # Google
+    ("gemini-2.0-flash", 0.000375),
+    ("gemini-1.5-pro", 0.0035),
+    ("gemini-1.5-flash", 0.000375),
+    ("gemini-pro", 0.0035),
+    ("gemma-3-27b", 0.00075),
+    ("gemma-3-12b", 0.00035),
+    ("gemma-3-4b", 0.0001),
+    ("gemma-3-1b", 0.00005),
+    ("gemma-3", 0.0001),
+    # Meta / Mistral
+    ("llama-3", 0.0006),
+    ("mistral-large", 0.008),
+    ("mixtral-8x7b", 0.0006),
+)
+
+_DEFAULT_RATE = 0.01
 
 
 def estimate_cost(tokens: int, model: str = "default") -> float:
-    for key, rate in _COST_PER_1K.items():
-        if key in model.lower():
-            return tokens / 1000 * rate
-    return tokens / 1000 * _COST_PER_1K["default"]
+    """Look up cost rate by longest matching prefix (case-insensitive).
+
+    Returns USD cost for *tokens* using the most specific match in
+    ``_COST_PER_1K``; falls back to ``_DEFAULT_RATE`` for unknown models.
+    """
+    if not model:
+        return tokens / 1000 * _DEFAULT_RATE
+    needle = model.lower()
+    # Longest-match wins
+    best_key, best_rate = "", _DEFAULT_RATE
+    for key, rate in _COST_PER_1K:
+        if key in needle and len(key) > len(best_key):
+            best_key, best_rate = key, rate
+    return tokens / 1000 * best_rate
 
 
 class BudgetGuardInterceptor(Interceptor):

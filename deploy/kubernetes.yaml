@@ -1,0 +1,247 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agentwall
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agentwall-config
+  namespace: agentwall
+data:
+  agentwall.yaml: |
+    security:
+      enable_prompt_injection_detection: true
+      prompt_injection_threshold: 0.75
+      enable_pii_detection: true
+      pii_redact: true
+      enable_tool_validation: true
+      blocked_tools: ["rm", "delete_user", "drop_database"]
+
+    reliability:
+      enable_loop_detection: true
+      max_iterations: 50
+      enable_timeout: true
+      step_timeout_seconds: 120
+      total_timeout_seconds: 600
+      enable_retry_guard: true
+      max_retries: 3
+      enable_budget_guard: true
+      max_tokens_per_run: 100000
+
+    safety:
+      enable_hallucination_detection: true
+      hallucination_block_threshold: 0.85
+      enable_constitutional_guard: true
+      enable_explainability: true
+      enable_self_learning: true
+      enable_multi_agent: true
+
+    observability:
+      enable_tracing: true
+      enable_audit_log: true
+      audit_log_path: "/var/log/agentwall/audit.jsonl"
+      enable_metrics: true
+      otlp_endpoint: "http://jaeger:14250"
+      log_level: "INFO"
+
+    governance:
+      enable_rate_limiting: true
+      rate_limit_rpm: 60
+      enable_compliance_checks: true
+      compliance_standards: ["gdpr", "hipaa"]
+
+    trust:
+      enable_zero_trust: true
+      require_agent_id: true
+      minimum_trust_level: "verified"
+      enable_trust_scoring: true
+      enable_attestation: true
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: agentwall-logs
+  namespace: agentwall
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+  storageClassName: standard
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentwall
+  namespace: agentwall
+  labels:
+    app: agentwall
+    version: v1
+spec:
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: agentwall
+  template:
+    metadata:
+      labels:
+        app: agentwall
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: agentwall
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+      - name: agentwall
+        image: agentwall:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: dashboard
+          containerPort: 8765
+          protocol: TCP
+        - name: metrics
+          containerPort: 9090
+          protocol: TCP
+        env:
+        - name: AGENTWALL_ENV
+          value: "production"
+        - name: AGENTWALL_CONFIG_FILE
+          value: "/etc/agentwall/agentwall.yaml"
+        - name: AGENTWALL_AUDIT_LOG
+          value: "/var/log/agentwall/audit.jsonl"
+        - name: PYTHONUNBUFFERED
+          value: "1"
+        volumeMounts:
+        - name: config
+          mountPath: /etc/agentwall
+          readOnly: true
+        - name: audit-logs
+          mountPath: /var/log/agentwall
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "250m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: dashboard
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: dashboard
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 2
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+              - ALL
+      volumes:
+      - name: config
+        configMap:
+          name: agentwall-config
+      - name: audit-logs
+        persistentVolumeClaim:
+          claimName: agentwall-logs
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentwall
+  namespace: agentwall
+  labels:
+    app: agentwall
+spec:
+  type: ClusterIP
+  ports:
+  - name: dashboard
+    port: 8765
+    targetPort: dashboard
+    protocol: TCP
+  - name: metrics
+    port: 9090
+    targetPort: metrics
+    protocol: TCP
+  selector:
+    app: agentwall
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agentwall
+  namespace: agentwall
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: agentwall
+  namespace: agentwall
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: agentwall
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: agentwall
+  namespace: agentwall
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: agentwall
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: agentwall
+  namespace: agentwall
+  labels:
+    app: agentwall
+spec:
+  selector:
+    matchLabels:
+      app: agentwall
+  endpoints:
+  - port: metrics
+    interval: 30s
+    path: /metrics

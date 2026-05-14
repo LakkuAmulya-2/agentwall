@@ -1,0 +1,100 @@
+{
+  "dashboard": {
+    "title": "AgentWall Monitoring",
+    "tags": ["agentwall", "monitoring"],
+    "timezone": "browser",
+    "refresh": "30s",
+    "panels": [
+      {
+        "title": "Runs Per Minute",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "rate(agentwall_runs_total[1m])"
+          }
+        ]
+      },
+      {
+        "title": "Error Rate",
+        "type": "stat",
+        "targets": [
+          {
+            "expr": "rate(agentwall_runs_failed[5m])"
+          }
+        ]
+      },
+      {
+        "title": "Security Threats Detected",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "rate(agentwall_threats_detected[1m])"
+          }
+        ]
+      },
+      {
+        "title": "Policy Violations",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "rate(agentwall_policy_violations[1m])"
+          }
+        ]
+      },
+      {
+        "title": "Average Step Duration (ms)",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "histogram_quantile(0.95, agentwall_step_duration_ms)"
+          }
+        ]
+      },
+      {
+        "title": "Tokens Used (Total)",
+        "type": "stat",
+        "targets": [
+          {
+            "expr": "agentwall_tokens_total"
+          }
+        ]
+      },
+      {
+        "title": "Cost (USD)",
+        "type": "stat",
+        "targets": [
+          {
+            "expr": "agentwall_cost_total_usd"
+          }
+        ]
+      },
+      {
+        "title": "Agent Trust Scores",
+        "type": "table",
+        "targets": [
+          {
+            "expr": "agentwall_agent_trust_score"
+          }
+        ]
+      },
+      {
+        "title": "Memory Usage",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "process_resident_memory_bytes"
+          }
+        ]
+      },
+      {
+        "title": "Active Runs",
+        "type": "stat",
+        "targets": [
+          {
+            "expr": "agentwall_runs_active"
+          }
+        ]
+      }
+    ]
+  }
+}

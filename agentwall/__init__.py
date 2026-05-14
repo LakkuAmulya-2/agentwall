@@ -26,7 +26,7 @@ from agentwall.core.context import RunContext, get_current_context
 from agentwall.core.event_bus import EventType, AgentWallEvent, get_bus
 from agentwall.core.interceptor import Interceptor, InterceptorError
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 __author__ = "AgentWall Contributors"
 __license__ = "Apache-2.0"
 

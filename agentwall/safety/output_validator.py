@@ -88,19 +88,26 @@ class OutputPolicy:
         return violations
 
 
-def _validate_json_schema(data: Any, schema: dict, path: str = "") -> list[str]:
+def _validate_json_schema(data: Any, schema: dict[str, Any], path: str = "") -> list[str]:
     """Lightweight JSON Schema validator (subset: type, required, properties, enum)."""
     violations = []
     expected_type = schema.get("type")
 
-    _type_map = {
-        "object": dict, "array": list, "string": str,
-        "number": (int, float), "integer": int, "boolean": bool, "null": type(None)
+    _type_map: dict[str, type | tuple[type, ...]] = {
+        "object": dict,
+        "array": list,
+        "string": str,
+        "number": (int, float),
+        "integer": int,
+        "boolean": bool,
+        "null": type(None),
     }
 
-    if expected_type and expected_type in _type_map:
+    if isinstance(expected_type, str) and expected_type in _type_map:
         if not isinstance(data, _type_map[expected_type]):
-            violations.append(f"{path or 'root'}: expected type {expected_type}, got {type(data).__name__}")
+            violations.append(
+                f"{path or 'root'}: expected type {expected_type}, got {type(data).__name__}"
+            )
             return violations
 
     if schema.get("required") and isinstance(data, dict):
@@ -144,6 +151,18 @@ def _extract_text(response: Any) -> str:
             return c
         if isinstance(c, list):
             return " ".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in c)
+    # OpenAI SDK object with choices attribute (list or class with choices list)
+    choices = getattr(response, "choices", None)
+    if choices is not None:
+        # Handle both list and class-with-choices-list patterns
+        choices_list = choices if isinstance(choices, (list, tuple)) else getattr(choices, "choices", [])
+        if choices_list:
+            first = choices_list[0]
+            msg = getattr(first, "message", None)
+            if msg is not None:
+                content = getattr(msg, "content", None)
+                if content:
+                    return content
     if hasattr(response, "text"):
         return response.text or ""
     return str(response)
@@ -157,8 +176,16 @@ class OutputValidatorInterceptor(Interceptor):
     name = "output_validator"
     priority = 55
 
-    def __init__(self, policies: list[OutputPolicy] | None = None) -> None:
-        self._policies = policies or [OutputPolicy()]
+    def __init__(
+        self,
+        policies: OutputPolicy | list[OutputPolicy] | None = None,
+    ) -> None:
+        if policies is None:
+            self._policies = [OutputPolicy()]
+        elif isinstance(policies, OutputPolicy):
+            self._policies = [policies]
+        else:
+            self._policies = policies
         self._bus = get_bus()
 
     def add_policy(self, policy: OutputPolicy) -> None:

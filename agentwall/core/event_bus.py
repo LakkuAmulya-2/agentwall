@@ -47,6 +47,8 @@ class EventType(str, Enum):
 
     # Compliance
     COMPLIANCE_FLAG = "compliance.flag"
+    HITL_REQUEST = "safety.hitl_request"
+    KILL_SWITCH = "reliability.kill_switch"
 
 
 @dataclass
@@ -81,6 +83,7 @@ class EventBus:
         self._queue: asyncio.Queue[AgentWallEvent] = asyncio.Queue()
         self._running = False
         self._worker_task: asyncio.Task | None = None
+        self._critical_handlers: set[Handler] = set()  # Handlers that must succeed (e.g., audit log)
 
     def subscribe(self, event_type: EventType | str, handler: Handler) -> None:
         key = event_type.value if isinstance(event_type, EventType) else event_type
@@ -88,6 +91,10 @@ class EventBus:
 
     def subscribe_all(self, handler: Handler) -> None:
         self._wildcard.append(handler)
+
+    def mark_critical(self, handler: Handler) -> None:
+        """Mark handler as critical — failures will be logged at error level and may propagate."""
+        self._critical_handlers.add(handler)
 
     async def publish(self, event: AgentWallEvent) -> None:
         await self._queue.put(event)
@@ -106,7 +113,26 @@ class EventBus:
         self._worker_task = asyncio.create_task(self._worker())
 
     async def stop(self) -> None:
+        """Gracefully stop: process remaining events, then cancel worker."""
         self._running = False
+
+        # Drain remaining events in queue before stopping
+        try:
+            while not self._queue.empty():
+                try:
+                    event = self._queue.get_nowait()
+                    await self._dispatch(event)
+                except asyncio.QueueEmpty:
+                    break
+                except Exception as e:
+                    logger.error("Error processing final queue event during shutdown: %s", e)
+
+            # Wait a bit for any in-flight operations
+            await asyncio.sleep(0.1)
+        except Exception as e:
+            logger.warning("Error draining queue on shutdown: %s", e)
+
+        # Cancel worker task
         if self._worker_task:
             self._worker_task.cancel()
             try:
@@ -131,7 +157,19 @@ class EventBus:
             try:
                 await handler(event)
             except Exception as e:
-                logger.error("Handler %s failed for %s: %s", handler.__name__, event.event_type, e)
+                handler_name = getattr(handler, '__name__', repr(handler))
+                is_critical = handler in self._critical_handlers
+
+                if is_critical:
+                    logger.critical(
+                        "Critical handler %s failed for %s: %s (event: %s)",
+                        handler_name, event.event_type, e, event.event_id
+                    )
+                else:
+                    logger.error(
+                        "Handler %s failed for %s: %s (event: %s)",
+                        handler_name, event.event_type, e, event.event_id
+                    )
 
 
 # Module-level singleton

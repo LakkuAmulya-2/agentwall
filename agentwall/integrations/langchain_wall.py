@@ -35,6 +35,37 @@ class AgentWallCallbackHandler:
         self._wall = wall
         self._chain = wall.chain
         self._bus = wall.bus
+        self._pending_tasks: set[asyncio.Task] = set()  # Track pending tasks for cleanup
+
+    def _run_async(self, coro: Any) -> Any:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(coro)
+
+        if loop.is_running():
+            task = loop.create_task(coro)
+            task.add_done_callback(self._handle_task_done)
+            # Keep track of task for cleanup
+            self._pending_tasks.add(task)
+            return task
+
+        return loop.run_until_complete(coro)
+
+    def _handle_task_done(self, task: asyncio.Task) -> None:
+        """Handle task completion and extract errors."""
+        try:
+            self._pending_tasks.discard(task)
+            result = task.result()  # Raises exception if task failed
+        except asyncio.CancelledError:
+            logger.debug("AgentWall callback task was cancelled")
+        except InterceptorError as error:
+            logger.error("AgentWall callback blocked execution: %s", error)
+            if self.raise_error:
+                # Store for later re-raise in main context
+                logger.critical("Unhandled InterceptorError in async callback: %s", error)
+        except Exception as error:
+            logger.error("AgentWall async callback failed: %s", error)
 
     # ------------------------------------------------------------------
     # LLM hooks
@@ -44,14 +75,9 @@ class AgentWallCallbackHandler:
         ctx = get_current_context()
         if ctx is None:
             return
-        # Synchronously run interceptor chain on prompts
         messages = [{"role": "user", "content": p} for p in prompts]
         try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                asyncio.ensure_future(self._chain.run_before_llm(messages, ctx))
-            else:
-                loop.run_until_complete(self._chain.run_before_llm(messages, ctx))
+            self._run_async(self._chain.run_before_llm(messages, ctx))
         except InterceptorError as e:
             logger.error("LLM blocked by AgentWall: %s", e)
             if self.raise_error:
@@ -62,9 +88,7 @@ class AgentWallCallbackHandler:
         if ctx is None:
             return
         try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                asyncio.ensure_future(self._chain.run_after_llm(response, ctx))
+            self._run_async(self._chain.run_after_llm(response, ctx))
         except Exception:
             pass
 
@@ -90,11 +114,7 @@ class AgentWallCallbackHandler:
         tool_name = serialized.get("name", "unknown")
         args = {"input": input_str}
         try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                asyncio.ensure_future(self._chain.run_before_tool(tool_name, args, ctx))
-            else:
-                loop.run_until_complete(self._chain.run_before_tool(tool_name, args, ctx))
+            self._run_async(self._chain.run_before_tool(tool_name, args, ctx))
         except InterceptorError as e:
             logger.error("Tool blocked by AgentWall: %s", e)
             if self.raise_error:
@@ -106,9 +126,7 @@ class AgentWallCallbackHandler:
             return
         tool_name = kwargs.get("name", "unknown")
         try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                asyncio.ensure_future(self._chain.run_after_tool(tool_name, output, ctx))
+            self._run_async(self._chain.run_after_tool(tool_name, output, ctx))
         except Exception:
             pass
 

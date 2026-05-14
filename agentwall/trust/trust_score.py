@@ -105,11 +105,24 @@ class TrustScoreManager:
                 logger.warning("Could not load trust scores: %s", e)
 
     def _save(self) -> None:
+        """Atomic file write — write to temp file then os.replace to avoid partial writes."""
+        import os
+        import tempfile
         try:
-            self._path.write_text(
-                json.dumps({aid: r.to_dict() for aid, r in self._records.items()}, indent=2),
-                encoding="utf-8",
-            )
+            content = json.dumps({aid: r.to_dict() for aid, r in self._records.items()}, indent=2)
+            dir_ = self._path.parent
+            dir_.mkdir(parents=True, exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(dir=dir_, suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(content)
+                os.replace(tmp_path, self._path)
+            except Exception:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+                raise
         except Exception as e:
             logger.warning("Could not save trust scores: %s", e)
 
@@ -133,15 +146,16 @@ class TrustScoreManager:
 
         run_threats = len([t for t in threat_types if "injection" in t or "malicious" in t or "poisoning" in t])
         run_pii = len([t for t in threat_types if "pii" in t.lower()])
-        run_policy = 0  # tracked externally
+        run_policy = getattr(ctx, "policy_violations", 0) or 0
 
-        is_clean = run_threats == 0 and run_pii == 0
+        is_clean = run_threats == 0 and run_pii == 0 and run_policy == 0
 
         # Update counters
         if is_clean:
             rec.clean_runs += 1
         rec.threat_incidents += run_threats
         rec.pii_incidents += run_pii
+        rec.policy_violations += run_policy
 
         # Recompute trust score
         rec.trust_score = self._compute_score(rec)

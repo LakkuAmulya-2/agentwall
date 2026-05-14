@@ -13,7 +13,7 @@ import functools
 import logging
 from typing import Any, Callable, TypeVar
 
-from agentwall.core.context import RunContext, get_current_context, set_current_context
+from agentwall.core.context import RunContext, get_current_context, reset_current_context, set_current_context
 from agentwall.core.event_bus import AgentWallEvent, EventType, get_bus
 from agentwall.core.interceptor import InterceptorChain, InterceptorError
 
@@ -37,51 +37,64 @@ def guarded_node(wall: Any, node_name: str | None = None):
 
         @functools.wraps(fn)
         async def async_wrapper(state: dict, *args, **kwargs) -> dict:
-            ctx = get_current_context() or RunContext()
-            set_current_context(ctx)
+            ctx = get_current_context()
+            token = None
+            if ctx is None:
+                ctx = RunContext()
+                token = set_current_context(ctx)
 
             step_data = {"node": name, "state_keys": list(state.keys())}
-
             try:
-                step_data = await wall.chain.run_on_step_start(step_data, ctx)
-            except InterceptorError as e:
-                logger.error("Node '%s' blocked pre-check: %s", name, e)
-                raise
+                try:
+                    step_data = await wall.chain.run_on_step_start(step_data, ctx)
+                except InterceptorError as e:
+                    logger.error("Node '%s' blocked pre-check: %s", name, e)
+                    raise
 
-            get_bus().publish_sync(AgentWallEvent(
-                event_type=EventType.STEP_START,
-                agent_id=ctx.agent_id,
-                run_id=ctx.run_id,
-                payload={"node": name},
-            ))
-
-            try:
-                result = await fn(state, *args, **kwargs)
-            except Exception as exc:
                 get_bus().publish_sync(AgentWallEvent(
-                    event_type=EventType.ANOMALY_DETECTED,
+                    event_type=EventType.STEP_START,
                     agent_id=ctx.agent_id,
                     run_id=ctx.run_id,
-                    severity="warning",
-                    payload={"node": name, "error": str(exc)},
+                    payload={"node": name},
                 ))
-                raise
 
-            step_result = {"result": result}
-            step_result = await wall.chain.run_on_step_end(step_result, ctx)
+                try:
+                    result = await fn(state, *args, **kwargs)
+                except Exception as exc:
+                    get_bus().publish_sync(AgentWallEvent(
+                        event_type=EventType.ANOMALY_DETECTED,
+                        agent_id=ctx.agent_id,
+                        run_id=ctx.run_id,
+                        severity="warning",
+                        payload={"node": name, "error": str(exc)},
+                    ))
+                    raise
 
-            get_bus().publish_sync(AgentWallEvent(
-                event_type=EventType.STEP_END,
-                agent_id=ctx.agent_id,
-                run_id=ctx.run_id,
-                payload={"node": name},
-            ))
+                step_result = {"result": result}
+                step_result = await wall.chain.run_on_step_end(step_result, ctx)
 
-            return step_result["result"]
+                get_bus().publish_sync(AgentWallEvent(
+                    event_type=EventType.STEP_END,
+                    agent_id=ctx.agent_id,
+                    run_id=ctx.run_id,
+                    payload={"node": name},
+                ))
+
+                return step_result["result"]
+            finally:
+                if token is not None:
+                    reset_current_context(token)
 
         @functools.wraps(fn)
         def sync_wrapper(state: dict, *args, **kwargs) -> dict:
-            return asyncio.get_event_loop().run_until_complete(async_wrapper(state, *args, **kwargs))
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return asyncio.run(async_wrapper(state, *args, **kwargs))
+            raise RuntimeError(
+                "LangGraph sync wrapper cannot be used inside an active event loop. "
+                "Use the async guarded node or graph API instead."
+            )
 
         return async_wrapper if asyncio.iscoroutinefunction(fn) else sync_wrapper
 
@@ -125,4 +138,14 @@ class ProtectedGraph:
             return await self._graph.ainvoke(input, **kwargs)
 
     def invoke(self, input: dict, agent_id: str = "langgraph-agent", **kwargs) -> Any:
-        return asyncio.get_event_loop().run_until_complete(self.ainvoke(input, agent_id, **kwargs))
+        try:
+            asyncio.get_running_loop()
+            raise RuntimeError(
+                "ProtectedGraph.invoke() cannot be called from within a running event loop. "
+                "Use await protected_graph.ainvoke() instead."
+            )
+        except RuntimeError as exc:
+            if "cannot be called" in str(exc):
+                raise
+            # No running loop — safe to use asyncio.run()
+            return asyncio.run(self.ainvoke(input, agent_id, **kwargs))

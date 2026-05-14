@@ -130,35 +130,35 @@ class TestContentModerator:
 
 class TestHallucinationDetector:
     def test_clean_output_low_risk(self):
-        from agentwall.safety.hallucination_detector import analyze
-        risk, signals = analyze("The capital of France is Paris.")
+        from agentwall.safety.hallucination_detector import _heuristic_analyze
+        risk, signals = _heuristic_analyze("The capital of France is Paris.")
         # No overconfidence patterns
         assert risk < 0.4
 
     def test_overconfidence_detected(self):
-        from agentwall.safety.hallucination_detector import analyze
-        risk, signals = analyze("I know for a fact that this is definitely 100% accurate and guaranteed.")
+        from agentwall.safety.hallucination_detector import _heuristic_analyze
+        risk, signals = _heuristic_analyze("I know for a fact that this is definitely 100% accurate and guaranteed.")
         types = [s.signal_type for s in signals]
         assert any("overconfidence" in t for t in types)
         assert risk > 0.0
 
     def test_fabrication_risk_from_unsourced_citation(self):
-        from agentwall.safety.hallucination_detector import analyze
-        risk, signals = analyze("According to a recent study, this is true.")
+        from agentwall.safety.hallucination_detector import _heuristic_analyze
+        risk, signals = _heuristic_analyze("According to a recent study, this is true.")
         types = [s.signal_type for s in signals]
         assert any("fabrication" in t for t in types)
 
     def test_specific_date_triggers_fabrication_signal(self):
-        from agentwall.safety.hallucination_detector import analyze
-        risk, signals = analyze("The event happened on 2024-03-15 at the conference.")
+        from agentwall.safety.hallucination_detector import _heuristic_analyze
+        risk, signals = _heuristic_analyze("The event happened on 2024-03-15 at the conference.")
         types = [s.signal_type for s in signals]
         assert any("fabrication_risk:specific_date" in t for t in types)
 
     def test_low_grounding_increases_risk(self):
-        from agentwall.safety.hallucination_detector import analyze
+        from agentwall.safety.hallucination_detector import _heuristic_analyze
         context_texts = ["The project deadline is next Monday."]
         output = "The company was founded in 1892 by Dr. William Harrison in Boston Massachusetts."
-        risk, signals = analyze(output, context_texts, grounding_threshold=0.20)
+        risk, signals = _heuristic_analyze(output, context_texts, grounding_threshold=0.20)
         # Many words in output are not in context
         assert risk >= 0.0  # should have some signals
 

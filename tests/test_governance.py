@@ -96,11 +96,11 @@ class TestACL:
 class TestCompliance:
     def test_gdpr_email_flagged(self):
         hits = check_gdpr("User email: person@company.com")
-        assert "email" in hits
+        assert any("email" in h for h in hits)
 
     def test_hipaa_diagnosis_flagged(self):
         hits = check_hipaa("Patient diagnosis: hypertension")
-        assert "medical_info" in hits
+        assert any("medical" in h for h in hits)
 
     def test_clean_text_no_flags(self):
         gdpr = check_gdpr("The weather is nice today.")

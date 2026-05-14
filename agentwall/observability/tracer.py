@@ -1,7 +1,7 @@
 """
 Distributed tracing interceptor.
 
-Emits OpenTelemetry-compatible spans.
+Emits OpenTelemetry-compatible spans with proper type hints.
 Falls back to a lightweight built-in tracer if otel SDK is not installed.
 """
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from typing import Any
+from typing import Any, Protocol
 
 from agentwall.core.config import ObservabilityConfig
 from agentwall.core.context import RunContext
@@ -18,36 +18,67 @@ from agentwall.core.interceptor import Interceptor
 logger = logging.getLogger("agentwall.observability.tracer")
 
 
+class TraceProvider(Protocol):
+    """Protocol for OpenTelemetry trace providers."""
+
+    def get_tracer(self, name: str) -> Any:
+        """Get a tracer instance."""
+        ...
+
+
+class Tracer(Protocol):
+    """Protocol for OpenTelemetry tracers."""
+
+    def start_span(self, name: str) -> Any:
+        """Start a new span."""
+        ...
+
+
 class _Span:
+    """Lightweight span implementation for tracing."""
+
     __slots__ = ("name", "trace_id", "span_id", "start", "attributes", "events")
 
     def __init__(self, name: str, trace_id: str) -> None:
-        self.name = name
-        self.trace_id = trace_id
-        self.span_id = str(uuid.uuid4())[:8]
-        self.start = time.perf_counter()
+        """Initialize a span."""
+        self.name: str = name
+        self.trace_id: str = trace_id
+        self.span_id: str = str(uuid.uuid4())[:8]
+        self.start: float = time.perf_counter()
         self.attributes: dict[str, Any] = {}
-        self.events: list[dict] = []
+        self.events: list[dict[str, Any]] = []
 
     def set_attribute(self, key: str, value: Any) -> None:
+        """Set a span attribute."""
         self.attributes[key] = value
 
-    def add_event(self, name: str, attributes: dict | None = None) -> None:
+    def add_event(self, name: str, attributes: dict[str, Any] | None = None) -> None:
+        """Add an event to the span."""
         self.events.append({"name": name, "attributes": attributes or {}})
 
     def end(self) -> float:
+        """End the span and return duration."""
         return time.perf_counter() - self.start
 
 
 class TracingInterceptor(Interceptor):
+    """
+    Distributed tracing interceptor with OpenTelemetry support.
+
+    Attributes:
+        _otel_tracer: OpenTelemetry tracer instance (typed with Protocol)
+        _spans: Dictionary of active spans per run
+    """
+
     name = "tracer"
-    priority = 90  # runs last so it captures everything
+    priority = 90
 
     def __init__(self, config: ObservabilityConfig) -> None:
-        self._otlp = config.otlp_endpoint
-        self._trace_pii = config.trace_pii
-        self._spans: dict[str, _Span] = {}  # keyed by run_id
-        self._otel_tracer = None
+        """Initialize tracer with optional OpenTelemetry backend."""
+        self._otlp: str | None = config.otlp_endpoint
+        self._trace_pii: bool = config.trace_pii
+        self._spans: dict[str, _Span] = {}
+        self._otel_tracer: Tracer | None = None
         if self._otlp:
             self._try_init_otel()
 

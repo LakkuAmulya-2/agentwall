@@ -1,8 +1,11 @@
 """AgentWall configuration — all tunables in one place."""
 from __future__ import annotations
 
+import json
+import logging
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, is_dataclass
+from pathlib import Path
 from typing import Any
 
 
@@ -10,12 +13,22 @@ from typing import Any
 class SecurityConfig:
     enable_prompt_injection_detection: bool = True
     prompt_injection_threshold: float = 0.75
+    # Optional ML-backed injection detector (DeBERTa-v3 by default). Off by
+    # default so AgentWall installs with zero ML dependencies; enable with
+    # ``pip install agentwall[ml]`` and ``enable_ml_prompt_injection=True``.
+    enable_ml_prompt_injection: bool = False
+    ml_prompt_injection_model: str = "protectai/deberta-v3-base-prompt-injection-v2"
+    ml_prompt_injection_threshold: float = 0.85
     enable_pii_detection: bool = True
     pii_redact: bool = True
     enable_tool_validation: bool = True
     blocked_tools: list[str] = field(default_factory=list)
     allowed_tools: list[str] = field(default_factory=list)  # empty = all allowed
     enable_anomaly_detection: bool = True
+    enable_taint_tracking: bool = True
+    enable_mcp_guard: bool = True
+    enable_a2a_guard: bool = False
+    max_mcp_calls_per_minute: int = 60
 
 
 @dataclass
@@ -31,6 +44,7 @@ class ReliabilityConfig:
     enable_budget_guard: bool = True
     max_tokens_per_run: int = 100_000
     max_cost_usd: float = 5.0
+    enable_kill_switch: bool = True
 
 
 @dataclass
@@ -38,6 +52,7 @@ class ObservabilityConfig:
     enable_tracing: bool = True
     enable_metrics: bool = True
     enable_audit_log: bool = True
+    enable_watermark: bool = True
     audit_log_path: str = "./agentwall_audit.jsonl"
     metrics_port: int = 9090
     otlp_endpoint: str | None = None
@@ -52,7 +67,9 @@ class GovernanceConfig:
     rate_limit_rpm: int = 60
     enable_acl: bool = False
     default_agent_role: str = "standard"
+    default_agent_permissions: list[str] = field(default_factory=list)
     enable_compliance_checks: bool = True
+    enable_compliance_reports: bool = True
     compliance_standards: list[str] = field(default_factory=lambda: ["gdpr", "hipaa"])
 
 
@@ -62,6 +79,11 @@ class DashboardConfig:
     host: str = "127.0.0.1"
     port: int = 8765
     auth_token: str | None = None
+    enable_policy_editor: bool = True
+    enable_hitl_ui: bool = True
+    enable_kill_switch: bool = True
+    enable_hub: bool = True
+    allow_policy_edit: bool = False  # must be explicitly enabled; off by default for safety
 
 
 @dataclass
@@ -94,12 +116,16 @@ class SafetyConfig:
 
     # Behavior drift
     enable_behavior_drift: bool = True
-    behavior_drift_threshold: float = 0.4      # 0-1 drift score to emit warning
-    behavior_snapshots_dir: str = ".agentwall_snapshots"
+    behavior_drift_threshold: float = 0.7
+    behavior_snapshots_dir: str = "./agentwall_snapshots"
+    enable_explainability: bool = True
+    enable_self_learning: bool = True
+    enable_multi_agent: bool = True
 
     # Human-in-the-loop
     enable_hitl: bool = False                  # off by default (requires approval callback)
     hitl_high_risk_only: bool = True           # only HITL for high-risk operations
+    enable_hitl_browser: bool = True           # use browser/web-based approvals when HITL is enabled
 
 
 @dataclass
@@ -132,7 +158,13 @@ class AgentWallConfig:
     @classmethod
     def from_env(cls) -> "AgentWallConfig":
         cfg = cls()
-        cfg.environment = os.getenv("AGENTWALL_ENV", "production")
+        if config_file := os.getenv("AGENTWALL_CONFIG_FILE"):
+            try:
+                cfg = cls.from_file(config_file)
+            except Exception as exc:
+                logger = logging.getLogger("agentwall.config")
+                logger.warning("Could not load config file %s: %s", config_file, exc)
+        cfg.environment = os.getenv("AGENTWALL_ENV", cfg.environment)
         if token := os.getenv("AGENTWALL_DASHBOARD_TOKEN"):
             cfg.dashboard.auth_token = token
         if log_path := os.getenv("AGENTWALL_AUDIT_LOG"):
@@ -148,12 +180,42 @@ class AgentWallConfig:
         return cfg
 
     @classmethod
+    def from_file(cls, path: str) -> "AgentWallConfig":
+        config_path = Path(path)
+        if not config_path.exists():
+            raise FileNotFoundError(f"Config file not found: {path}")
+
+        text = config_path.read_text(encoding="utf-8")
+        suffix = config_path.suffix.lower()
+        if suffix in (".yml", ".yaml"):
+            import yaml
+            data = yaml.safe_load(text) or {}
+        elif suffix == ".json":
+            data = json.loads(text)
+        else:
+            try:
+                import yaml
+                data = yaml.safe_load(text) or {}
+            except Exception:
+                data = json.loads(text)
+
+        if not isinstance(data, dict):
+            raise ValueError("Config file must contain a top-level mapping")
+        return cls.from_dict(data)
+
+    @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "AgentWallConfig":
         cfg = cls()
-        for section_name, section_data in data.items():
-            if hasattr(cfg, section_name) and isinstance(section_data, dict):
-                section = getattr(cfg, section_name)
-                for k, v in section_data.items():
-                    if hasattr(section, k):
-                        setattr(section, k, v)
+
+        def _apply(section: Any, values: dict[str, Any]) -> None:
+            for key, value in values.items():
+                if not hasattr(section, key):
+                    continue
+                current = getattr(section, key)
+                if is_dataclass(current) and isinstance(value, dict):
+                    _apply(current, value)
+                else:
+                    setattr(section, key, value)
+
+        _apply(cfg, data)
         return cfg
